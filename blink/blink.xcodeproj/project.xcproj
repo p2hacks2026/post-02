@@ -35,6 +35,7 @@
         "CODE_SIGN_STYLE": "Automatic",
         "CURRENT_PROJECT_VERSION": "1",
         "ENABLE_APP_SANDBOX": "YES",
+        "ENABLE_OUTGOING_NETWORK_CONNECTIONS[sdk=macosx*]": "YES",
         "ENABLE_PREVIEWS": "YES",
         "ENABLE_RESOURCE_ACCESS_CAMERA[sdk=macosx*]": "YES",
         "ENABLE_USER_SELECTED_FILES": "readonly",

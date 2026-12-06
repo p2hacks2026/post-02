@@ -1,4 +1,7 @@
+# まぶたのランドマークと瞬き判定を処理する。単体で実行するとMac・Windows用のカメラプレビューを開く。
 """Mac・Windowsで目の輪郭と瞬き検知を確認する試作。"""
+
+from __future__ import annotations
 
 import argparse
 from math import dist
@@ -54,6 +57,52 @@ def eye_ratio(points, indices):
     return (dist(upper_a, lower_a) + dist(upper_b, lower_b)) / (2 * width)
 
 
+def create_landmarker(model: Path):
+    import mediapipe as mp
+
+    return mp.tasks.vision.FaceLandmarker.create_from_options(
+        mp.tasks.vision.FaceLandmarkerOptions(
+            base_options=mp.tasks.BaseOptions(model_asset_path=str(model)),
+            running_mode=mp.tasks.vision.RunningMode.VIDEO,
+            num_faces=1,
+        )
+    )
+
+
+class BlinkAnalyzer:
+    def __init__(self, detector):
+        self.detector = detector
+        self.counter = BlinkCounter()
+        self.previous_ms = -1
+        self.previous_frame = None
+
+    def analyze(self, rgb):
+        import mediapipe as mp
+
+        height, width = rgb.shape[:2]
+        now = monotonic()
+        if self.previous_frame is not None and now - self.previous_frame > MAX_BLINK_SECONDS:
+            self.counter.update(None, now)
+        self.previous_frame = now
+        # VIDEOモードではタイムスタンプが厳密に増加する必要がある。
+        self.previous_ms = max(self.previous_ms + 1, int(now * 1000))
+        image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
+        faces = self.detector.detect_for_video(image, self.previous_ms).face_landmarks
+
+        contours = []
+        ratio = None
+        if faces:
+            # 比率は画素座標で求め、描画用の座標は画像の縦横に依存しない形式で返す。
+            points = [(point.x * width, point.y * height) for point in faces[0]]
+            left, right = (eye_ratio(points, indices) for indices in EYE_RATIOS)
+            if left is not None and right is not None:
+                ratio = (left + right) / 2
+            contours = [[(faces[0][i].x, faces[0][i].y) for i in indices] for indices in EYE_CONTOURS]
+        self.counter.update(ratio, now)
+        return {"hasFace": bool(faces), "contours": contours, "ratio": ratio,
+                "count": self.counter.count, "interval": self.counter.interval}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", type=Path, required=True, help="face_landmarker.task のパス")
@@ -63,23 +112,15 @@ def main() -> None:
         parser.error(f"モデルが見つかりません: {args.model}")
 
     import cv2
-    import mediapipe as mp
     import numpy as np
 
-    options = mp.tasks.vision.FaceLandmarkerOptions(
-        base_options=mp.tasks.BaseOptions(model_asset_path=str(args.model)),
-        running_mode=mp.tasks.vision.RunningMode.VIDEO,
-        num_faces=1,
-    )
-    counter = BlinkCounter()
-    started_at = monotonic()
-    previous_ms = -1
     window = "Me-yasume - Blink Preview"
     camera = cv2.VideoCapture(args.camera)
     try:
         if not camera.isOpened():
             raise SystemExit("カメラを開けません。カメラの権限や --camera の番号を確認してください。")
-        with mp.tasks.vision.FaceLandmarker.create_from_options(options) as detector:
+        with create_landmarker(args.model) as detector:
+            analyzer = BlinkAnalyzer(detector)
             while True:
                 received, frame = camera.read()
                 if not received:
@@ -95,30 +136,18 @@ def main() -> None:
                     height, width = frame.shape[:2]
 
                 rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
-                now = monotonic() - started_at
-                # VIDEOモードに渡すタイムスタンプは厳密に増加させる。
-                timestamp_ms = max(previous_ms + 1, int(now * 1000))
-                previous_ms = timestamp_ms
-                faces = detector.detect_for_video(image, timestamp_ms).face_landmarks
-
-                ratio = None
-                if faces:
-                    # 正規化座標を画素に戻し、縦横の縮尺をそろえてから比率を取る。
-                    points = [(point.x * width, point.y * height) for point in faces[0]]
-                    left, right = (eye_ratio(points, indices) for indices in EYE_RATIOS)
-                    if left is not None and right is not None:
-                        ratio = (left + right) / 2
-                    for indices in EYE_CONTOURS:
-                        outline = np.array([points[i] for i in indices], dtype=np.int32)
-                        cv2.polylines(frame, [outline], True, (0, 255, 0), 2, cv2.LINE_AA)
-                counter.update(ratio, now)
+                result = analyzer.analyze(rgb)
+                for contour in result["contours"]:
+                    outline = np.array([(x * width, y * height) for x, y in contour], dtype=np.int32)
+                    cv2.polylines(frame, [outline], True, (0, 255, 0), 2, cv2.LINE_AA)
 
                 frame = cv2.flip(frame, 1)
-                interval = f"{counter.interval:.2f}s" if counter.interval is not None else "--"
+                ratio = result["ratio"]
+                seconds = result["interval"]
+                interval = f"{seconds:.2f}s" if seconds is not None else "--"
                 eye_state = f"Eye ratio: {ratio:.2f}" if ratio is not None else "Eyes not detected"
                 for y, label in enumerate(
-                    (eye_state, f"Blinks: {counter.count}  Interval: {interval}", "Q / Esc to quit"),
+                    (eye_state, f"Blinks: {result['count']}  Interval: {interval}", "Q / Esc to quit"),
                     start=1,
                 ):
                     cv2.putText(frame, label, (10, y * 24), cv2.FONT_HERSHEY_SIMPLEX,

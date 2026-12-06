@@ -1,3 +1,5 @@
+// Macのカメラ映像を表示し、まぶたの輪郭点を映像に重ねて描画する。
+
 #if os(macOS)
 import AppKit
 import AVFoundation
