@@ -6,7 +6,7 @@ import SwiftUI
     var body: some Scene {
         WindowGroup {
             #if os(iOS)
-            CompanionHomeView()
+            iPhoneRootView()
             #else
             ContentView()
             #endif
