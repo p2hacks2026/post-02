@@ -11,6 +11,7 @@ struct ContentView: View {
     @State private var frameCount = 0
     @State private var eyeDetection: MediaPipeBlinkResult?
     @State private var measurementID: UUID?
+    @State private var detector = ProximityDetector()
     @State private var status = "停止中"
     @State private var isChanging = false
 
@@ -45,6 +46,24 @@ struct ContentView: View {
             }
             Text("受信フレーム数：\(frameCount)")
                 .monospacedDigit()
+            if capture != nil {
+                switch detector.state {
+                case .calibrating:
+                    ProgressView("普段の姿勢で画面を見てください",
+                                 value: detector.calibrationProgress)
+                case .normal:
+                    Text("普段の位置")
+                case .near:
+                    Text("！近づいています")
+                        .font(.title)
+                        .foregroundStyle(.red)
+                }
+                Text(detector.ratio.map { String(format: "基準比：%.2f倍", $0) } ?? "基準比：--")
+                    .monospacedDigit()
+                Button("基準を記録し直す") {
+                    detector = ProximityDetector()
+                }
+            }
             HStack {
                 Button("開始", action: start)
                     .disabled(capture != nil || isChanging)
@@ -69,6 +88,7 @@ struct ContentView: View {
 
             frameCount = 0
             eyeDetection = nil
+            detector = ProximityDetector()
             let eyeDetector = MediaPipeBlinkDetector()
             measurementID = eyeDetector.id
             let camera = CameraCapture(
@@ -82,6 +102,12 @@ struct ContentView: View {
                             eyeDetection = result
                         }
                     }
+                },
+                onFaceWidth: { faceWidth, time in
+                    Task { @MainActor in
+                        guard measurementID == eyeDetector.id else { return }
+                        detector.update(faceWidth: faceWidth, at: time)
+                    }
                 }
             )
             capture = camera
@@ -89,7 +115,10 @@ struct ContentView: View {
             let started = await camera.start()
             guard capture === camera else { return }
             status = started ? "計測中" : "カメラを開始できませんでした"
-            if !started { capture = nil }
+            if !started {
+                capture = nil
+                measurementID = nil
+            }
         }
     }
 

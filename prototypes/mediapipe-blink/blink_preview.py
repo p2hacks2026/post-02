@@ -1,6 +1,8 @@
 # まぶたのランドマークと瞬き判定を処理する。単体で実行するとMac・Windows用のカメラプレビューを開く。
 """Mac・Windowsで目の輪郭と瞬き検知を確認する試作。"""
 
+from __future__ import annotations
+
 import argparse
 from math import dist
 from pathlib import Path

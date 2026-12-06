@@ -11,6 +11,7 @@
 import AVFoundation
 import Dispatch
 import Foundation
+import Vision // カメラ映像から顔の位置と大きさを検出する
 
 nonisolated final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
     private let queue = DispatchQueue(label: "me-yasume.camera")
@@ -18,14 +19,17 @@ nonisolated final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleB
     private let session = AVCaptureSession()
     private let onFrameCount: @Sendable (Int) -> Void
     private let onFrame: @Sendable (CMSampleBuffer) -> Void
+    private let onFaceWidth: @Sendable (Double?, TimeInterval) -> Void
     private var frameCount = 0
 
     init(
         onFrameCount: @escaping @Sendable (Int) -> Void,
-        onFrame: @escaping @Sendable (CMSampleBuffer) -> Void = { _ in }
+        onFrame: @escaping @Sendable (CMSampleBuffer) -> Void = { _ in },
+        onFaceWidth: @escaping @Sendable (Double?, TimeInterval) -> Void = { _, _ in }
     ) {
         self.onFrameCount = onFrameCount
         self.onFrame = onFrame
+        self.onFaceWidth = onFaceWidth
         super.init()
     }
 
@@ -84,11 +88,27 @@ nonisolated final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleB
         didOutput sampleBuffer: CMSampleBuffer,
         from connection: AVCaptureConnection
     ) {
-        guard CMSampleBufferGetImageBuffer(sampleBuffer) != nil else { return }
+        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         frameCount += 1
         if frameCount == 1 || frameCount.isMultiple(of: 10) {
             onFrameCount(frameCount)
         }
+
+        // 負荷を抑えるため、3フレームに1回だけVisionで顔幅を検出する。
+        if frameCount.isMultiple(of: 3) {
+            let time = ProcessInfo.processInfo.systemUptime
+            let request = VNDetectFaceRectanglesRequest()
+            let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .up)
+            do {
+                try handler.perform([request])
+                // 複数の顔があれば、一番大きいものを接近判定に使う。
+                let faceWidth = request.results?.map { Double($0.boundingBox.width) }.max()
+                onFaceWidth(faceWidth, time)
+            } catch {
+                onFaceWidth(nil, time)
+            }
+        }
+
         // 解析はカメラの直列キュー上で行う。映像はこのコールバックに渡す。
         onFrame(sampleBuffer)
     }
