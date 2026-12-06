@@ -15,10 +15,15 @@ nonisolated final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleB
     // Session configuration and frame counting run on the capture queue.
     private let session = AVCaptureSession()
     private let onFrameCount: @Sendable (Int) -> Void
+    private let onFrame: @Sendable (CMSampleBuffer) -> Void
     private var frameCount = 0
 
-    init(onFrameCount: @escaping @Sendable (Int) -> Void) {
+    init(
+        onFrameCount: @escaping @Sendable (Int) -> Void,
+        onFrame: @escaping @Sendable (CMSampleBuffer) -> Void = { _ in }
+    ) {
         self.onFrameCount = onFrameCount
+        self.onFrame = onFrame
         super.init()
     }
 
@@ -60,6 +65,10 @@ nonisolated final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleB
                 return false
             }
             session.addOutput(output)
+            if let connection = output.connection(with: .video), connection.isVideoMirroringSupported {
+                connection.automaticallyAdjustsVideoMirroring = false
+                connection.isVideoMirrored = false
+            }
             output.setSampleBufferDelegate(self, queue: queue)
         }
 
@@ -78,6 +87,8 @@ nonisolated final class CameraCapture: NSObject, AVCaptureVideoDataOutputSampleB
         if frameCount == 1 || frameCount.isMultiple(of: 10) {
             onFrameCount(frameCount)
         }
+        // 解析はカメラの直列キュー上で行う。映像はこのコールバックに渡す。
+        onFrame(sampleBuffer)
     }
 }
 #endif

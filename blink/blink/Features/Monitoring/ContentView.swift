@@ -7,6 +7,7 @@ struct ContentView: View {
     #if os(macOS)
     @State private var capture: CameraCapture?
     @State private var frameCount = 0
+    @State private var eyeContours: [[CGPoint]] = []
     @State private var status = "停止中"
     @State private var isChanging = false
 
@@ -17,7 +18,7 @@ struct ContentView: View {
             ZStack {
                 Color.black
                 if let capture, status == "計測中" {
-                    CameraPreview(capture: capture)
+                    CameraPreview(capture: capture, eyeContours: eyeContours)
                 } else {
                     Text("開始するとカメラ映像が表示されます")
                         .foregroundStyle(.white)
@@ -27,6 +28,9 @@ struct ContentView: View {
             .frame(maxWidth: 640)
             .clipShape(.rect(cornerRadius: 12))
             Text(status)
+            if status == "計測中" {
+                Text("目の検出：\(eyeContours.count) / 2")
+            }
             Text("受信フレーム数：\(frameCount)")
                 .monospacedDigit()
             HStack {
@@ -52,9 +56,20 @@ struct ContentView: View {
             }
 
             frameCount = 0
-            let camera = CameraCapture { count in
-                Task { @MainActor in frameCount = count }
-            }
+            eyeContours = []
+            let eyeDetector = EyeLandmarkDetector()
+            let camera = CameraCapture(
+                onFrameCount: { count in
+                    Task { @MainActor in frameCount = count }
+                },
+                onFrame: { frame in
+                    let contours = eyeDetector.contours(in: frame)
+                    Task { @MainActor in
+                        guard capture != nil else { return }
+                        eyeContours = contours
+                    }
+                }
+            )
             capture = camera
             status = "カメラを起動中"
             let started = await camera.start()
@@ -81,32 +96,6 @@ struct ContentView: View {
     }
     #endif
 }
-
-#if os(macOS)
-private struct CameraPreview: NSViewRepresentable {
-    let capture: CameraCapture
-
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        let layer = AVCaptureVideoPreviewLayer()
-        layer.videoGravity = .resizeAspect
-        view.wantsLayer = true
-        view.layer = layer
-        capture.connectPreview(layer)
-        if let connection = layer.connection, connection.isVideoMirroringSupported {
-            connection.automaticallyAdjustsVideoMirroring = false
-            connection.isVideoMirrored = true
-        }
-        return view
-    }
-
-    func updateNSView(_ nsView: NSView, context: Context) {}
-
-    static func dismantleNSView(_ nsView: NSView, coordinator: Void) {
-        (nsView.layer as? AVCaptureVideoPreviewLayer)?.session = nil
-    }
-}
-#endif
 
 #Preview {
     ContentView()
