@@ -1,3 +1,5 @@
+// iPhone向けのレポートと設定の仮画面。同期や操作の実装は今後追加する。
+
 #if os(iOS)
 import SwiftUI
 

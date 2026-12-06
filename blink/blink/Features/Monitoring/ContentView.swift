@@ -1,3 +1,5 @@
+// Macの計測画面。カメラ操作とMediaPipeの検出・集計結果を表示する。
+
 import SwiftUI
 #if os(macOS)
 import AVFoundation
@@ -7,7 +9,8 @@ struct ContentView: View {
     #if os(macOS)
     @State private var capture: CameraCapture?
     @State private var frameCount = 0
-    @State private var eyeContours: [[CGPoint]] = []
+    @State private var eyeDetection: MediaPipeBlinkResult?
+    @State private var measurementID: UUID?
     @State private var status = "停止中"
     @State private var isChanging = false
 
@@ -18,7 +21,7 @@ struct ContentView: View {
             ZStack {
                 Color.black
                 if let capture, status == "計測中" {
-                    CameraPreview(capture: capture, eyeContours: eyeContours)
+                    CameraPreview(capture: capture, eyeContours: eyeDetection?.contours ?? [])
                 } else {
                     Text("開始するとカメラ映像が表示されます")
                         .foregroundStyle(.white)
@@ -29,7 +32,16 @@ struct ContentView: View {
             .clipShape(.rect(cornerRadius: 12))
             Text(status)
             if status == "計測中" {
-                Text("目の検出：\(eyeContours.count) / 2")
+                if let eyeDetection {
+                    Text(eyeDetection.hasFace ? "顔：検出" : "顔：未検出")
+                    Text("目の検出：\(eyeDetection.contours.count) / 2")
+                    Text("瞬き：\(eyeDetection.count) 回")
+                    if let interval = eyeDetection.interval {
+                        Text("直近の間隔：\(interval.formatted(.number.precision(.fractionLength(2)))) 秒")
+                    }
+                } else {
+                    Text("MediaPipeの結果を待っています。ローカル計測サービスを起動してください。")
+                }
             }
             Text("受信フレーム数：\(frameCount)")
                 .monospacedDigit()
@@ -56,17 +68,19 @@ struct ContentView: View {
             }
 
             frameCount = 0
-            eyeContours = []
-            let eyeDetector = EyeLandmarkDetector()
+            eyeDetection = nil
+            let eyeDetector = MediaPipeBlinkDetector()
+            measurementID = eyeDetector.id
             let camera = CameraCapture(
                 onFrameCount: { count in
                     Task { @MainActor in frameCount = count }
                 },
                 onFrame: { frame in
-                    let contours = eyeDetector.contours(in: frame)
-                    Task { @MainActor in
-                        guard capture != nil else { return }
-                        eyeContours = contours
+                    eyeDetector.submit(frame) { result in
+                        Task { @MainActor in
+                            guard measurementID == eyeDetector.id else { return }
+                            eyeDetection = result
+                        }
                     }
                 }
             )
@@ -82,6 +96,7 @@ struct ContentView: View {
     private func stop() {
         guard let camera = capture else { return }
         capture = nil
+        measurementID = nil
         isChanging = true
         Task {
             await camera.stop()
