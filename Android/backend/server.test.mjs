@@ -4,18 +4,162 @@ import test from 'node:test';
 import { setTimeout as pause } from 'node:timers/promises';
 import { BYTES_PER_SECOND, summarize, wav } from './analysis.mjs';
 import { createBackend } from './server.mjs';
+import { openSpeechmatics } from './speechmatics.mjs';
+
+test('streams partial and final Japanese transcripts to Android before recording stops', async t => {
+    const word = (speaker, content, start_time, end_time) => ({
+        type: 'word', start_time, end_time, alternatives: [{ speaker, content }],
+    });
+    let upstream;
+    class MockSocket extends EventTarget {
+        readyState = WebSocket.OPEN;
+        bufferedAmount = 0;
+        sent = [];
+        constructor(url, options) {
+            super();
+            assert.match(url, /^wss:\/\/global\.rt\.speechmatics\.com/);
+            assert.equal(options.headers.Authorization, 'Bearer test-key');
+            upstream = this;
+        }
+        send(data) { this.sent.push(typeof data === 'string' ? JSON.parse(data) : data); }
+        receive(message) { this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(message) })); }
+        close() { this.dispatchEvent(new Event('close')); }
+    }
+    const request = await startServer(t, {
+        streamAudio: callbacks => openSpeechmatics('test-key', callbacks, MockSocket),
+    });
+    const { data } = await request('POST', '/sessions?mode=microphone');
+    assert.equal(data.realtime, true);
+    const path = `/sessions/${data.id}`;
+    upstream.dispatchEvent(new Event('open'));
+    assert.deepEqual(upstream.sent[0], {
+        message: 'StartRecognition',
+        audio_format: { type: 'raw', encoding: 'pcm_s16le', sample_rate: 16000 },
+        transcription_config: { language: 'ja', diarization: 'speaker', enable_partials: true, max_delay: 2 },
+    });
+    await request('PUT', `${path}/audio/0`, Buffer.alloc(BYTES_PER_SECOND));
+    assert.equal(upstream.sent.length, 1);
+    upstream.receive({ message: 'RecognitionStarted' });
+    assert.equal(upstream.sent[1].length, BYTES_PER_SECOND);
+    upstream.receive({ message: 'AddPartialTranscript', metadata: { transcript: 'こん' } });
+    assert.equal((await request('GET', path)).data.partialTranscript, 'こん');
+    upstream.receive({ message: 'AddPartialTranscript', metadata: { transcript: 'こんにちは' } });
+    const live = (await request('PUT', `${path}/audio/1`, Buffer.alloc(8_000))).data;
+    assert.equal(live.status, 'recording');
+    assert.equal(live.partialTranscript, 'こんにちは');
+    assert.deepEqual(live.speakers, []);
+    upstream.receive({
+        message: 'AddTranscript', metadata: { end_time: 0.25 },
+        results: [word('S1', 'こんにちは', 0, 0.25)],
+    });
+    const firstLine = (await request('GET', path)).data.segments[0];
+    upstream.receive({ message: 'AddPartialTranscript', metadata: { transcript: '皆さん' } });
+    assert.equal((await request('GET', path)).data.partialTranscript, 'こんにちは皆さん');
+    upstream.receive({
+        message: 'AddTranscript', metadata: { end_time: 0.5 },
+        results: [word('S1', '皆さん', 0.375, 0.5)],
+    });
+    const continued = (await request('GET', path)).data;
+    assert.deepEqual(continued.segments, [{ ...firstLine, text: 'こんにちは皆さん' }]);
+    upstream.receive({
+        message: 'AddTranscript', metadata: { end_time: 1.125 }, results: [
+            { type: 'punctuation', is_eos: true, alternatives: [{ content: '。' }] },
+            word('S2', 'はい', 0.625, 0.875),
+            { type: 'punctuation', is_eos: true, alternatives: [{ content: '。' }] },
+            word('S2', '続けます', 1, 1.125),
+        ],
+    });
+    const confirmed = (await request('GET', path)).data;
+    assert.equal(confirmed.status, 'recording');
+    assert.equal(confirmed.partialTranscript, '');
+    assert.equal(confirmed.analyzedSeconds, 1.125);
+    assert.deepEqual(confirmed.segments.map(({ speaker, text }) => [speaker, text]), [
+        [1, 'こんにちは皆さん。'], [2, 'はい。'], [2, '続けます'],
+    ]);
+    assert.deepEqual(confirmed.speakers.map(({ seconds, turns }) => [seconds, turns]), [[0.375, 1], [0.375, 1]]);
+    assert.equal((await request('POST', `${path}/finish`)).data.status, 'processing');
+    assert.deepEqual(upstream.sent.at(-1), { message: 'EndOfStream', last_seq_no: 2 });
+    upstream.receive({ message: 'EndOfTranscript' });
+    const final = (await request('GET', path)).data;
+    assert.equal(final.status, 'complete');
+    assert.equal(final.analyzedSeconds, 1.25);
+    assert.deepEqual(final.segments, confirmed.segments);
+});
 
 async function startServer(t, options) {
     const server = createBackend(options).listen(0, '127.0.0.1');
     await once(server, 'listening');
     t.after(() => new Promise(resolve => server.close(resolve)));
     const root = `http://127.0.0.1:${server.address().port}`;
-    return async (method, path, body) => {
-        const headers = body && { 'Content-Type': 'application/octet-stream' };
+    return async (method, path, body, contentType = 'application/octet-stream') => {
+        const headers = body && { 'Content-Type': contentType };
         const response = await fetch(root + path, { method, headers, body });
         return { code: response.status, data: await response.json() };
     };
 }
+
+test('enrolls a single voice and marks only its matched transcript and stats as self', async t => {
+    let upstream;
+    class MockSocket extends EventTarget {
+        readyState = WebSocket.OPEN;
+        bufferedAmount = 0;
+        config;
+        constructor() {
+            super();
+            upstream = this;
+        }
+        send(data) {
+            if (typeof data === 'string') {
+                const message = JSON.parse(data);
+                if (message.message === 'StartRecognition') this.config = message.transcription_config;
+            }
+        }
+        emit(message) { this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(message) })); }
+        start() {
+            this.dispatchEvent(new Event('open'));
+            this.emit({ message: 'RecognitionStarted' });
+        }
+        close() {}
+    }
+    const request = await startServer(t, {
+        streamAudio: (callbacks, options) => openSpeechmatics('test-key', callbacks, MockSocket, options),
+    });
+    const chunk = Buffer.alloc(BYTES_PER_SECOND);
+    const enrollment = (await request('POST', '/sessions?mode=enroll')).data;
+    const enrollPath = `/sessions/${enrollment.id}`;
+    upstream.start();
+    assert.equal(upstream.config.model, 'enhanced');
+    assert.deepEqual(upstream.config.speaker_diarization_config, { get_speakers: true });
+    for (let i = 0; i < 5; i++) assert.equal((await request('PUT', `${enrollPath}/audio/${i}`, chunk)).code, 200);
+    assert.equal((await request('POST', `${enrollPath}/finish`)).data.status, 'processing');
+    upstream.emit({ message: 'EndOfTranscript' });
+    assert.equal((await request('GET', enrollPath)).data.status, 'processing');
+    upstream.emit({ message: 'SpeakersResult', speakers: [{ label: 'S1', speaker_identifiers: ['test-profile'] }] });
+    const registered = (await request('GET', enrollPath)).data;
+    assert.equal(registered.status, 'complete');
+    assert.deepEqual(registered.voiceProfile, ['test-profile']);
+
+    const conversation = await request('POST', '/sessions?mode=microphone',
+        JSON.stringify({ voiceProfile: registered.voiceProfile }), 'application/json');
+    const path = `/sessions/${conversation.data.id}`;
+    upstream.start();
+    assert.equal(upstream.config.model, 'enhanced');
+    assert.deepEqual(upstream.config.speaker_diarization_config.speakers, [
+        { label: 'Self', speaker_identifiers: ['test-profile'] },
+    ]);
+    await request('PUT', `${path}/audio/0`, chunk);
+    const word = (speaker, content, start_time, end_time) => ({
+        type: 'word', start_time, end_time, alternatives: [{ speaker, content }],
+    });
+    const selfWord = word('Self', 'こんにちは', 0, 0.5);
+    upstream.emit({ message: 'AddPartialTranscript', metadata: { transcript: 'こんにちは' }, results: [selfWord] });
+    assert.equal((await request('GET', path)).data.partialIsSelf, true);
+    upstream.emit({ message: 'AddTranscript', results: [selfWord, word('S1', 'はい', 0.5, 1)] });
+    const result = (await request('GET', path)).data;
+    assert.deepEqual(result.segments.map(segment => segment.speaker), [0, 1]);
+    assert.deepEqual(result.speakers.map(speaker => speaker.speaker), [0, 1]);
+    assert.equal(result.voiceProfile, undefined);
+});
 
 async function waitFor(request, path, predicate) {
     for (let attempt = 0; attempt < 70; attempt++) {

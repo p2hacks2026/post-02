@@ -20,6 +20,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
@@ -48,13 +50,15 @@ import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
     private val session by lazy { ViewModelProvider(this)[SessionViewModel::class.java] }
+    private var enrollAfterPermission = false
     private val microphonePermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted && session.state.value.mode == CaptureMode.Microphone) session.start()
+        if (granted && session.state.value.mode == CaptureMode.Microphone) session.start(enrollAfterPermission)
         if (!granted) session.microphoneDenied()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enrollAfterPermission = savedInstanceState?.getBoolean("enrollAfterPermission") ?: false
         enableEdgeToEdge()
         setContent {
             CommunicationAssistantTheme {
@@ -64,17 +68,23 @@ class MainActivity : ComponentActivity() {
                     if (recording) window.addFlags(FLAG_KEEP_SCREEN_ON)
                     onDispose { window.clearFlags(FLAG_KEEP_SCREEN_ON) }
                 }
-                ConversationScreen(state, session::changeServer, session::changeMode, ::start, session::stop)
+                ConversationScreen(state, session::changeServer, session::changeMode, ::start, session::stop, session::deleteVoiceProfile)
             }
         }
     }
 
-    private fun start() {
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("enrollAfterPermission", enrollAfterPermission)
+        super.onSaveInstanceState(outState)
+    }
+
+    private fun start(enroll: Boolean) {
         val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         if (session.state.value.mode == CaptureMode.Microphone && !granted) {
+            enrollAfterPermission = enroll
             microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
         } else {
-            session.start()
+            session.start(enroll)
         }
     }
 
@@ -89,8 +99,9 @@ private fun ConversationScreen(
     state: SessionUiState,
     changeServer: (String) -> Unit,
     changeMode: (CaptureMode) -> Unit,
-    start: () -> Unit,
+    start: (Boolean) -> Unit,
     stop: () -> Unit,
+    deleteVoiceProfile: () -> Unit,
 ) {
     val focus = LocalFocusManager.current
     val result = state.result
@@ -98,14 +109,18 @@ private fun ConversationScreen(
     val phaseText = when (state.phase) {
         Phase.Idle -> "待機中"
         Phase.Connecting -> "接続中"
-        Phase.Recording -> if (demo) "デモ送信中" else "録音・送信中"
+        Phase.Recording -> when {
+            state.enrolling -> "自分の声を録音中"
+            demo -> "デモ送信中"
+            else -> "録音・送信中"
+        }
         Phase.Finishing -> "送信・解析を完了中"
-        Phase.Complete -> "解析完了"
+        Phase.Complete -> if (state.enrolling) "自分の声を登録しました" else "解析完了"
         Phase.Failed -> "中断"
     }
     val action = when (state.phase) {
         Phase.Connecting -> "中止"
-        Phase.Recording -> "停止して集計"
+        Phase.Recording -> if (state.enrolling) "録音を終えて登録" else "停止して集計"
         Phase.Finishing -> "完了を待っています"
         else -> if (demo) "デモを開始" else "録音を開始"
     }
@@ -143,11 +158,31 @@ private fun ConversationScreen(
                         Button(
                             onClick = {
                                 focus.clearFocus()
-                                if (state.phase.busy) stop() else start()
+                                if (state.phase.busy) stop() else start(false)
                             },
                             enabled = state.phase != Phase.Finishing,
                             modifier = Modifier.fillMaxWidth(),
                         ) { Text(action) }
+                        if (!demo) {
+                            Text(
+                                if (state.voiceRegistered) "自分の声を登録済み"
+                                else "自分の声は未登録",
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                            Text("Speechmaticsで声を登録できます。静かな場所で、録音開始後に一人で約20秒話してください。")
+                            OutlinedButton(
+                                onClick = {
+                                    focus.clearFocus()
+                                    start(true)
+                                },
+                                enabled = !state.phase.busy,
+                            ) { Text(if (state.voiceRegistered) "自分の声を再登録" else "自分の声を登録") }
+                            if (state.voiceRegistered) {
+                                TextButton(
+                                    onClick = deleteVoiceProfile, enabled = !state.phase.busy,
+                                ) { Text("登録を削除") }
+                            }
+                        }
                     }
                 }
             }
@@ -169,12 +204,33 @@ private fun ConversationScreen(
             }
             val error = state.error ?: result?.error
             if (error != null) item { Notice(error, urgent = true) }
-            result?.warning?.let { warning ->
+            if (!state.enrolling && result?.realtime == true && state.phase.busy) {
                 item {
-                    Notice("発話の偏り  ·  話者${warning.speaker}が${percent(warning.share)}を占めています。", urgent = false)
+                    val partial = result.partialTranscript.isNotBlank()
+                    val latest = result.transcript.lastOrNull()
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            when {
+                                partial && result.partialIsSelf -> "文字起こし中（暫定） · 自分"
+                                partial -> "文字起こし中（暫定）"
+                                latest != null -> "直近の文字起こし · ${speakerName(latest.speaker)}"
+                                else -> "文字起こし中"
+                            },
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        Text(
+                            result.partialTranscript.takeIf { partial } ?: latest?.text ?: "音声を認識するとここに表示されます。",
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                    }
                 }
             }
-            if (result != null) {
+            result?.warning?.let { warning ->
+                item {
+                    Notice("発話の偏り  ·  ${speakerName(warning.speaker)}が${percent(warning.share)}を占めています。", urgent = false)
+                }
+            }
+            if (result != null && !state.enrolling) {
                 item { Text("話者別の集計", style = MaterialTheme.typography.titleLarge) }
                 if (result.speakers.isEmpty()) {
                     item {
@@ -193,7 +249,7 @@ private fun ConversationScreen(
                 if (result.transcript.isEmpty()) item { Text("表示できる文字起こしはまだありません。") }
                 items(result.transcript.asReversed()) { line ->
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("${clock(line.start)}  ·  話者${line.speaker}", style = MaterialTheme.typography.labelLarge,
+                        Text("${clock(line.start)}  ·  ${speakerName(line.speaker)}", style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.primary)
                         Text(line.text, style = MaterialTheme.typography.bodyLarge)
                     }
@@ -221,7 +277,7 @@ private fun SpeakerCard(speaker: Speaker) {
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("話者${speaker.id}", style = MaterialTheme.typography.titleMedium)
+                Text(speakerName(speaker.id), style = MaterialTheme.typography.titleMedium)
                 Text(percent(speaker.share), style = MaterialTheme.typography.titleMedium)
             }
             LinearProgressIndicator(progress = { speaker.share.toFloat() }, modifier = Modifier.fillMaxWidth())
@@ -229,6 +285,8 @@ private fun SpeakerCard(speaker: Speaker) {
         }
     }
 }
+
+private fun speakerName(id: Int) = if (id == 0) "自分" else "話者$id"
 
 private fun percent(value: Double) = "${(value * 100).roundToInt()}%"
 

@@ -21,7 +21,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONException
 
-internal enum class CaptureMode(val apiName: String) { Demo("demo"), Microphone("microphone") }
+internal enum class CaptureMode(val apiName: String) { Demo("demo"), Microphone("microphone"), Enroll("enroll") }
 
 internal enum class Phase {
     Idle, Connecting, Recording, Finishing, Complete, Failed;
@@ -35,46 +35,64 @@ internal data class SessionUiState(
     val phase: Phase = Phase.Idle,
     val result: SessionResult? = null,
     val error: String? = null,
+    val voiceRegistered: Boolean = false,
+    val enrolling: Boolean = false,
 )
 
 internal class SessionViewModel(application: Application) : AndroidViewModel(application) {
     private val preferences = application.getSharedPreferences("connection", Context.MODE_PRIVATE)
+    private val voiceProfiles = application.getSharedPreferences("voice_profiles", Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mutableState = MutableStateFlow(
-        SessionUiState(preferences.getString("server", null) ?: "http://10.0.2.2:8765")
+        SessionUiState(preferences.getString("server", null) ?: "http://10.0.2.2:8765").let {
+            it.copy(voiceRegistered = voiceProfiles.contains(profileKey(it.server)))
+        }
     )
     val state = mutableState.asStateFlow()
     private var stopping: AtomicBoolean? = null
 
-    fun changeServer(server: String) = mutableState.update { it.copy(server = server) }
+    private fun profileKey(server: String) = server.trim().trimEnd('/')
+
+    fun changeServer(server: String) = mutableState.update {
+        it.copy(server = server, voiceRegistered = voiceProfiles.contains(profileKey(server)))
+    }
+
+    fun deleteVoiceProfile() {
+        if (state.value.phase.busy) return
+        voiceProfiles.edit().remove(profileKey(state.value.server)).apply()
+        mutableState.update { it.copy(voiceRegistered = false, enrolling = false, phase = Phase.Idle, result = null, error = null) }
+    }
 
     fun changeMode(mode: CaptureMode) = mutableState.update {
-        if (it.phase.busy || it.mode == mode) it else it.copy(mode = mode, phase = Phase.Idle, result = null, error = null)
+        if (it.phase.busy || it.mode == mode) it else it.copy(mode = mode, phase = Phase.Idle, result = null, error = null, enrolling = false)
     }
 
     fun microphoneDenied() = mutableState.update {
         it.copy(error = "録音するにはマイクへのアクセスを許可してください。")
     }
 
-    fun start() {
+    fun start(enroll: Boolean) {
         val initial = state.value
         if (initial.phase.busy) return
+        val mode = if (enroll) CaptureMode.Enroll else initial.mode
+        val profileKey = profileKey(initial.server)
         val stop = AtomicBoolean(false)
         stopping = stop
-        mutableState.value = initial.copy(phase = Phase.Connecting, result = null, error = null)
+        mutableState.value = initial.copy(phase = Phase.Connecting, result = null, error = null, enrolling = enroll)
         scope.launch {
             try {
                 val client = SessionClient(initial.server)
-                val session = client.start(initial.mode)
+                val voiceProfile = if (mode == CaptureMode.Microphone) voiceProfiles.getString(profileKey, null) else null
+                val session = client.start(mode, voiceProfile)
                 preferences.edit().putString("server", initial.server.trim()).apply()
                 if (!stop.get()) {
                     mutableState.update { it.copy(phase = Phase.Recording, result = session) }
-                    streamAudio(client, session.id, initial.mode, stop)
+                    streamAudio(client, session, mode, stop)
                 }
                 mutableState.update { it.copy(phase = Phase.Finishing) }
                 var result = client.finish(session.id)
                 mutableState.update { it.copy(result = result) }
-                val deadline = SystemClock.elapsedRealtime() + 180_000
+                val deadline = SystemClock.elapsedRealtime() + 250_000
                 while (result.status == "processing") {
                     check(SystemClock.elapsedRealtime() < deadline) { "最終解析の応答が時間内に届きませんでした。" }
                     delay(1_000)
@@ -82,7 +100,11 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
                     mutableState.update { it.copy(result = result) }
                 }
                 if (result.status != "complete") error(result.error ?: "最終解析を完了できませんでした。")
-                mutableState.update { it.copy(phase = Phase.Complete) }
+                if (enroll) {
+                    val profile = checkNotNull(result.voiceProfile) { "声の登録データを取得できませんでした。" }
+                    voiceProfiles.edit().putString(profileKey, profile).apply()
+                }
+                mutableState.update { it.copy(phase = Phase.Complete, voiceRegistered = enroll || it.voiceRegistered) }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -102,11 +124,11 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
 
     private suspend fun streamAudio(
         client: SessionClient,
-        id: String,
+        session: SessionResult,
         mode: CaptureMode,
         stop: AtomicBoolean,
     ) = coroutineScope {
-        val pending = Channel<ByteArray>(capacity = 12)
+        val pending = Channel<ByteArray>(capacity = if (session.realtime) 48 else 12)
         launch(Dispatchers.IO) {
             try {
                 val enqueue: (ByteArray) -> Unit = { chunk ->
@@ -114,7 +136,8 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
                 }
                 when (mode) {
                     CaptureMode.Demo -> captureDemo(stop::get, enqueue)
-                    CaptureMode.Microphone -> captureMicrophone(stop::get, enqueue)
+                    CaptureMode.Microphone -> captureMicrophone(session.realtime, stop::get, enqueue)
+                    CaptureMode.Enroll -> captureMicrophone(true, stop::get, enqueue, maxSeconds = 20)
                 }
             } finally {
                 pending.close()
@@ -122,8 +145,9 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
         }
         var sequence = 0
         for (chunk in pending) {
-            val result = client.send(id, sequence++, chunk)
+            val result = client.send(session.id, sequence++, chunk)
             mutableState.update { it.copy(result = result) }
+            check(result.status != "failed") { result.error ?: "文字起こしが中断されました。" }
         }
     }
 
