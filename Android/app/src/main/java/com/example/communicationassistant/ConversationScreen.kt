@@ -233,6 +233,10 @@ private fun HistoryDetailScreen(log: ConversationLog, onBack: () -> Unit) {
             ) {
                 Text(log.startedAt.format(ConversationDate), fontSize = 19.sp, lineHeight = 23.sp)
                 SpeechBalance(log.result.speakers)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("要約", style = MaterialTheme.typography.titleMedium)
+                    Text(log.result.summary ?: "要約はありません。")
+                }
                 ConversationFeedback(log.result, waiting = false)
             }
         }
@@ -324,9 +328,6 @@ private fun speakerName(id: Int) = if (id == 0) "自分" else "話者$id"
 private fun ConversationFeedback(result: SessionResult?, waiting: Boolean) {
     val feedback = result?.feedback ?: listOfNotNull(result?.warning?.message())
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("要約", style = MaterialTheme.typography.titleMedium)
-        Text(result?.summary ?: if (waiting) "要約を待っています。" else "要約はありません。")
-        Spacer(Modifier.height(8.dp))
         Text("フィードバック", style = MaterialTheme.typography.titleMedium)
         if (feedback.isEmpty()) {
             Text(
