@@ -6,6 +6,7 @@ import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import java.io.IOException
 import java.net.SocketTimeoutException
+import java.time.LocalDateTime
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -35,7 +36,11 @@ internal data class SessionUiState(
     val phase: Phase = Phase.Idle,
     val result: SessionResult? = null,
     val error: String? = null,
+    val startedAt: LocalDateTime? = null,
+    val history: List<ConversationLog> = emptyList(),
 )
+
+internal data class ConversationLog(val startedAt: LocalDateTime, val result: SessionResult)
 
 internal class SessionViewModel(application: Application) : AndroidViewModel(application) {
     private val notifications = FeedbackNotifications(application)
@@ -64,7 +69,10 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
         if (initial.phase.busy) return
         val stop = AtomicBoolean(false)
         stopping = stop
-        mutableState.value = initial.copy(phase = Phase.Connecting, result = null, error = null)
+        val startedAt = LocalDateTime.now()
+        mutableState.value = initial.copy(
+            phase = Phase.Connecting, result = null, error = null, startedAt = startedAt,
+        )
         scope.launch {
             try {
                 val client = SessionClient(initial.server)
@@ -85,7 +93,15 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
                     mutableState.update { it.copy(result = result) }
                 }
                 if (result.status != "complete") error(result.error ?: "最終解析を完了できませんでした。")
-                mutableState.update { it.copy(phase = Phase.Complete) }
+                val completed = result
+                mutableState.update {
+                    val history = if (completed.receivedSeconds > 0) {
+                        listOf(ConversationLog(startedAt, completed)) + it.history
+                    } else {
+                        it.history
+                    }
+                    it.copy(phase = Phase.Complete, history = history)
+                }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {

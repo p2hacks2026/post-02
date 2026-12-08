@@ -11,7 +11,7 @@
    ```
 
 2. Android Studioでこのフォルダを開き、Android SDK 36.1とJDK 21で `app` の `debug` ビルドを実行します。コマンドラインなら `./gradlew.bat :app:assembleDebug` で `app/build/outputs/apk/debug/app-debug.apk` を作成できます。対応端末はAndroid 8.0以降です。
-3. AndroidエミュレーターではサーバーURLを `http://10.0.2.2:8765` にして、アプリの「デモを開始」を押します。12秒ほどで発話の偏りの警告が表示されます。「停止して集計」を押すと最終結果が表示されます。デモはマイクを開かず、サンプルの解析結果を音声チャンクの受信に合わせて表示します。[Androidエミュレーターのネットワーク](https://developer.android.com/studio/run/emulator-networking-address)
+3. Androidエミュレーターでは「接続設定」でサーバーURLを `http://10.0.2.2:8765` にし、「デモ」を選びます。設定を閉じ、「会話開始」を押します。12秒ほどで発話の偏りの警告が表示されます。「会話中」のボタンで終了し、集計後に「過去の会話」のカードを開くと結果を確認できます。デモはマイクを開かず、サンプルの解析結果を音声チャンクの受信に合わせて表示します。[Androidエミュレーターのネットワーク](https://developer.android.com/studio/run/emulator-networking-address)
 
 USB接続の実機で試す場合は、USBデバッグを有効にしてPCで `adb reverse tcp:8765 tcp:8765` を実行し、サーバーURLを `http://127.0.0.1:8765` に変更します。バックエンドの既定の待受先はPCのループバックです。HTTP接続はデバッグビルドで有効です。
 
@@ -21,7 +21,7 @@ USB接続の実機で試す場合は、USBデバッグを有効にしてPCで `a
 
 ## マイクで試す
 
-バックエンドを停止し、OpenAI APIキーを設定したPowerShellから起動し直します。アプリで「マイク」を選んで「録音を開始」を押し、マイクへのアクセスを許可します。録音中の音声はPCのバックエンドからOpenAI APIへ送信されます。APIキーはPCの環境変数で管理します。[話者分離付き文字起こし](https://developers.openai.com/api/docs/guides/speech-to-text)
+バックエンドを停止し、OpenAI APIキーを設定したPowerShellから起動し直します。アプリの「接続設定」で「マイク」を選び、設定を閉じて「会話開始」を押し、マイクへのアクセスを許可します。録音中の音声はPCのバックエンドからOpenAI APIへ送信されます。APIキーはPCの環境変数で管理します。[話者分離付き文字起こし](https://developers.openai.com/api/docs/guides/speech-to-text)
 
 ```powershell
 $env:OPENAI_API_KEY = [System.Net.NetworkCredential]::new('', (Read-Host 'OpenAI API key' -AsSecureString)).Password
