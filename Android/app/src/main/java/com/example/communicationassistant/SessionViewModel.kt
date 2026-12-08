@@ -38,6 +38,7 @@ internal data class SessionUiState(
 )
 
 internal class SessionViewModel(application: Application) : AndroidViewModel(application) {
+    private val notifications = FeedbackNotifications(application)
     private val preferences = application.getSharedPreferences("connection", Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mutableState = MutableStateFlow(
@@ -55,6 +56,8 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
     fun microphoneDenied() = mutableState.update {
         it.copy(error = "録音するにはマイクへのアクセスを許可してください。")
     }
+
+    fun sendDummyNotification() = notifications.post("ダミー通知です。会話フィードバックをここに表示します。")
 
     fun start() {
         val initial = state.value
@@ -121,9 +124,18 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
             }
         }
         var sequence = 0
+        var notifiedSpeaker: Int? = null
         for (chunk in pending) {
             val result = client.send(id, sequence++, chunk)
             mutableState.update { it.copy(result = result) }
+            if (result.status != "failed" && !stop.get()) {
+                val warning = result.warning
+                if (warning == null) {
+                    notifiedSpeaker = null
+                } else if (warning.speaker != notifiedSpeaker && notifications.post(warning.message())) {
+                    notifiedSpeaker = warning.speaker
+                }
+            }
         }
     }
 
