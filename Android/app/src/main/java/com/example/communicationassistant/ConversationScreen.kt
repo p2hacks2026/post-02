@@ -309,7 +309,7 @@ private fun LiveTranscript(result: SessionResult) {
     }
 }
 
-private fun speakerName(id: Int) = if (id == 0) "自分" else "話者$id"
+internal fun speakerName(id: Int) = if (id == 0) "自分" else "話者$id"
 
 @Composable
 private fun ResultDetails(result: SessionResult) {
@@ -376,7 +376,9 @@ private fun SpeakerCard(speaker: Speaker) {
 
 private fun percent(value: Double) = "${(value * 100).roundToInt()}%"
 
-internal fun BalanceWarning.message() = "発話の偏り  ·  ${speakerName(speaker)}が${percent(share)}を占めています。"
+internal fun BalanceWarning.message() = "発話の偏り  ·  ${detail()}"
+
+internal fun BalanceWarning.detail() = "${speakerName(speaker)}が${percent(share)}を占めています。"
 
 private fun clock(seconds: Double): String {
     val whole = seconds.toInt()
