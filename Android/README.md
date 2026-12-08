@@ -11,7 +11,7 @@
    ```
 
 2. Android Studioでこのフォルダを開き、Android SDK 36.1とJDK 21で `app` の `debug` ビルドを実行します。コマンドラインなら `./gradlew.bat :app:assembleDebug` で `app/build/outputs/apk/debug/app-debug.apk` を作成できます。対応端末はAndroid 8.0以降です。
-3. AndroidエミュレーターではサーバーURLを `http://10.0.2.2:8765` にして、アプリの「デモを開始」を押します。12秒ほどで発話の偏りの警告が表示されます。「停止して集計」を押すと最終結果が表示されます。デモはマイクを開かず、サンプルの解析結果を音声チャンクの受信に合わせて表示します。[Androidエミュレーターのネットワーク](https://developer.android.com/studio/run/emulator-networking-address)
+3. Androidエミュレーターでは「接続設定」でサーバーURLを `http://10.0.2.2:8765` にし、「デモ」を選びます。設定を閉じて「会話開始」を押します。12秒ほどで発話の偏りの警告が表示されます。「会話中」のボタンで終了し、集計後に「過去の会話」のカードを開くと結果を確認できます。デモはマイクを開かず、サンプルの解析結果を音声チャンクの受信に合わせて表示します。[Androidエミュレーターのネットワーク](https://developer.android.com/studio/run/emulator-networking-address)
 
 USB接続の実機で試す場合は、USBデバッグを有効にしてPCで `adb reverse tcp:8765 tcp:8765` を実行し、サーバーURLを `http://127.0.0.1:8765` に変更します。バックエンドの既定の待受先はPCのループバックです。HTTP接続はデバッグビルドで有効です。
 
@@ -27,15 +27,15 @@ USB接続の実機で試す場合は、USBデバッグを有効にしてPCで `a
 .\start-speechmatics.ps1
 ```
 
-起動ログに `Speechmatics Realtime / デモ` と表示されたら、上記の接続方法で最新版のアプリからPCに接続します。「マイク」で録音を始めて話すと、「文字起こし中（暫定）」に認識途中のテキストが表示されます。二人で交互に話すと、確定した発話から話者別の集計が更新されます。「停止して集計」で末尾の確定結果を受け取ります。
+起動ログに `Speechmatics Realtime / デモ` と表示されたら、上記の接続方法で最新版のアプリからPCに接続します。「接続設定」で「マイク」を選び、設定を閉じて「会話開始」を押して話すと、「文字起こし中（暫定）」に認識途中のテキストが表示されます。二人で交互に話すと、確定した発話から話者別の集計が更新されます。「会話中」のボタンで終了し、過去ログで確定結果を確認します。
 
 バックエンドからSpeechmatics Realtime APIのグローバルエンドポイントへWebSocketで音声を送り、日本語で話者分離します。Speechmatics利用時の発話時間は、認識された単語の時間区間を合計します。APIキーはPC側の環境変数で管理します。両方のキーを設定した場合はSpeechmaticsを使用し、`OPENAI_API_KEY` のみ設定した場合はOpenAIを使用します。[Speechmatics Realtime API](https://docs.speechmatics.com/api-ref/realtime-transcription-websocket)
 
 ## 自分の声を登録する
 
-1. Speechmaticsでバックエンドを起動し、Androidアプリの「マイク」で「自分の声を登録」を押します。
+1. Speechmaticsでバックエンドを起動し、Androidアプリの「接続設定」で「マイク」を選び、「自分の声を登録」を押します。
 2. 録音が始まったら、静かな場所で一人で約20秒話します。20秒で録音が終了し、声の登録が始まります。
-3. 「自分の声を登録しました」と表示されたら、「録音を開始」で会話を録音します。Speechmaticsが登録した声と照合できた発話は「自分」、その他の発話は「話者1」などと表示します。
+3. 「自分の声を登録しました」と表示されたら、「会話開始」で会話を録音します。Speechmaticsが登録した声と照合できた発話は「自分」、その他の発話は「話者1」などと表示します。
 
 アプリはSpeechmaticsが返す話者識別子を、接続先URLごとに端末に保存します。「自分の声を再登録」で更新し、「登録を削除」で端末から削除できます。Speechmaticsのプロジェクトを切り替えた場合は、声を再登録してください。[Speechmaticsの話者識別](https://docs.speechmatics.com/speech-to-text/realtime/speaker-identification)
 

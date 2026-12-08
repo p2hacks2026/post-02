@@ -6,6 +6,7 @@ import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import java.io.IOException
 import java.net.SocketTimeoutException
+import java.time.LocalDateTime
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -37,7 +38,11 @@ internal data class SessionUiState(
     val error: String? = null,
     val voiceRegistered: Boolean = false,
     val enrolling: Boolean = false,
+    val startedAt: LocalDateTime? = null,
+    val history: List<ConversationLog> = emptyList(),
 )
+
+internal data class ConversationLog(val startedAt: LocalDateTime, val result: SessionResult)
 
 internal class SessionViewModel(application: Application) : AndroidViewModel(application) {
     private val notifications = FeedbackNotifications(application)
@@ -81,7 +86,10 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
         val profileKey = profileKey(initial.server)
         val stop = AtomicBoolean(false)
         stopping = stop
-        mutableState.value = initial.copy(phase = Phase.Connecting, result = null, error = null, enrolling = enroll)
+        val startedAt = LocalDateTime.now()
+        mutableState.value = initial.copy(
+            phase = Phase.Connecting, result = null, error = null, enrolling = enroll, startedAt = startedAt,
+        )
         scope.launch {
             try {
                 val client = SessionClient(initial.server)
@@ -107,7 +115,15 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
                     val profile = checkNotNull(result.voiceProfile) { "声の登録データを取得できませんでした。" }
                     voiceProfiles.edit().putString(profileKey, profile).apply()
                 }
-                mutableState.update { it.copy(phase = Phase.Complete, voiceRegistered = enroll || it.voiceRegistered) }
+                val completed = result
+                mutableState.update {
+                    val history = if (!enroll && completed.receivedSeconds > 0) {
+                        listOf(ConversationLog(startedAt, completed)) + it.history
+                    } else {
+                        it.history
+                    }
+                    it.copy(phase = Phase.Complete, voiceRegistered = enroll || it.voiceRegistered, history = history)
+                }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
