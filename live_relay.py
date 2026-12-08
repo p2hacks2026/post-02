@@ -13,7 +13,6 @@
 #   AI_API_KEY=Geminiのキー
 #   OUTPUT_URL=送り先のURL（省略すると画面に出すだけ）
 #   LIVE_MODEL=gemini-3.8-live（省略可）
-
 import asyncio
 import contextlib
 import json
