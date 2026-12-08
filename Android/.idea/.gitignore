@@ -1,4 +1,8 @@
-# Default ignored files
-/shelf/
-/workspace.xml
-/deploymentTargetSelector.xml
+# Ignore generated files unless they are explicitly shared.
+/*
+!/.gitignore
+!/.name
+!/AndroidProjectSystem.xml
+!/compiler.xml
+!/misc.xml
+!/vcs.xml
