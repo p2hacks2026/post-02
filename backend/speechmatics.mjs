@@ -93,7 +93,7 @@ export function openSpeechmatics(apiKey, callbacks, Socket = WebSocket, { enroll
                 speakers: [{ label: SELF_LABEL, speaker_identifiers: identifiers }],
             };
         }
-    if (!enroll) {
+    if (!enroll && !identifiers) {
         config.speaker_diarization_config = {
             ...config.speaker_diarization_config,
             speaker_sensitivity: 0.7, //話者分離の感度。0.0-1.0で設定。大きいほど話者分離しやすい
