@@ -50,24 +50,19 @@ internal fun ConversationScreen(
     sendDummyNotification: (() -> Unit)?,
 ) {
     var selectedLogId by rememberSaveable { mutableStateOf<String?>(null) }
-    var dismissedRecording by rememberSaveable { mutableStateOf<String?>(null) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
     val active = state.phase.busy
-    val activeConversation = active && !state.enrolling
-    val recordingId = state.startedAt?.toString()
-    val recording = activeConversation && dismissedRecording != recordingId
+    val recording = active && !state.enrolling
     val selectedLog = state.history.firstOrNull { it.result.id == selectedLogId }
     val homeScroll = rememberScrollState()
     val error = state.error ?: state.result?.error
 
-    BackHandler(recording || selectedLog != null) {
-        if (recording) dismissedRecording = recordingId else selectedLogId = null
-    }
+    BackHandler(!recording && selectedLog != null) { selectedLogId = null }
 
     Scaffold(containerColor = Color.White, contentColor = Color.Black) { insets ->
         Box(Modifier.fillMaxSize().padding(insets)) {
             if (recording) {
-                RecordingScreen(state, onBack = { dismissedRecording = recordingId }, onStop = stop)
+                RecordingScreen(state, onStop = stop)
             } else if (selectedLog != null) {
                 HistoryDetailScreen(selectedLog, onBack = { selectedLogId = null })
             } else {
@@ -77,46 +72,18 @@ internal fun ConversationScreen(
                 ) {
                     val title = when (state.phase) {
                         Phase.Connecting -> "接続中"
-                        Phase.Recording -> if (state.enrolling) "声を録音中" else "会話中"
-                        Phase.Finishing -> if (state.enrolling) "登録中" else "集計中"
+                        Phase.Recording -> "声を録音中"
+                        Phase.Finishing -> "登録中"
                         else -> "会話開始"
                     }
-                    Surface(
-                        onClick = {
-                            when {
-                                activeConversation -> dismissedRecording = null
-                                active -> stop()
-                                else -> start(false)
-                            }
-                        },
-                        enabled = !state.enrolling || state.phase != Phase.Finishing,
+                    ConversationButton(
+                        title = title,
+                        hint = "タップで録音終了".takeIf { state.phase == Phase.Recording },
+                        onClick = { if (active) stop() else start(false) },
+                        enabled = state.phase != Phase.Finishing,
                         color = if (active) PanelColor else Color(0xFFE6E6E6),
-                        contentColor = Color.Black,
-                        shape = RoundedCornerShape(75.dp),
-                        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 30.dp)
-                            .fillMaxWidth().heightIn(min = 127.dp)
-                            .semantics { liveRegion = LiveRegionMode.Polite },
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                title,
-                                fontSize = 31.sp,
-                                lineHeight = 38.sp,
-                                modifier = if (state.phase == Phase.Recording) {
-                                    Modifier.padding(bottom = 12.dp)
-                                } else {
-                                    Modifier
-                                },
-                            )
-                            if (state.phase == Phase.Recording) {
-                                Text(
-                                    if (state.enrolling) "タップで録音終了" else "タップで会話画面へ",
-                                    fontSize = 13.sp, lineHeight = 16.sp,
-                                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 83.dp),
-                                )
-                            }
-                        }
-                    }
+                        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 30.dp),
+                    )
                     Column(
                         Modifier.fillMaxWidth().weight(1f).verticalScroll(homeScroll)
                             .padding(horizontal = 39.dp),
@@ -265,30 +232,84 @@ private fun ConversationHeader(title: String, onBack: () -> Unit) {
 }
 
 @Composable
-private fun RecordingScreen(state: SessionUiState, onBack: () -> Unit, onStop: () -> Unit) {
+private fun ConversationButton(
+    title: String,
+    hint: String?,
+    onClick: () -> Unit,
+    enabled: Boolean,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        color = color,
+        contentColor = Color.Black,
+        shape = RoundedCornerShape(75.dp),
+        modifier = modifier.fillMaxWidth().heightIn(min = 127.dp)
+            .semantics { liveRegion = LiveRegionMode.Polite },
+    ) {
+        Column(
+            Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+        ) {
+            Text(title, fontSize = 31.sp, lineHeight = 38.sp)
+            hint?.let { Text(it, fontSize = 13.sp, lineHeight = 16.sp) }
+        }
+    }
+}
+
+@Composable
+private fun RecordingScreen(state: SessionUiState, onStop: () -> Unit) {
+    var confirmStop by rememberSaveable { mutableStateOf(false) }
+    val canStop = state.phase != Phase.Finishing
+    val phaseText = when (state.phase) {
+        Phase.Connecting -> "接続中"
+        Phase.Finishing -> "集計中"
+        else -> "会話中"
+    }
+
+    BackHandler { if (canStop) confirmStop = true }
+
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
-            Modifier.widthIn(max = 520.dp).fillMaxSize().verticalScroll(rememberScrollState())
-                .padding(start = 39.dp, end = 39.dp, top = 48.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            Modifier.widthIn(max = 520.dp).fillMaxSize(),
         ) {
-            ConversationHeader(state.startedAt?.format(ConversationDate).orEmpty(), onBack)
-            val phaseText = when (state.phase) {
-                Phase.Connecting -> "接続中"
-                Phase.Finishing -> "集計中"
-                else -> "会話中"
-            }
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+            ConversationButton(
+                title = phaseText,
+                hint = "タップで会話終了".takeIf { state.phase == Phase.Recording },
+                onClick = { confirmStop = true },
+                enabled = canStop,
+                color = PanelColor,
+                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 30.dp),
+            )
+            Column(
+                Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
+                    .padding(horizontal = 39.dp, vertical = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                Text(phaseText, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-                Button(onStop, enabled = state.phase != Phase.Finishing) { Text("会話を終了") }
+                state.startedAt?.let {
+                    Text(it.format(ConversationDate), fontSize = 19.sp, lineHeight = 23.sp)
+                }
+                SpeechBalance(state.result?.speakers.orEmpty())
+                ConversationFeedback(state.result, waiting = true)
             }
-            SpeechBalance(state.result?.speakers.orEmpty())
-            ConversationFeedback(state.result, waiting = true)
         }
+    }
+
+    if (confirmStop && canStop) {
+        AlertDialog(
+            onDismissRequest = { confirmStop = false },
+            title = { Text("会話を終了しますか？") },
+            dismissButton = { TextButton(onClick = { confirmStop = false }) { Text("続ける") } },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmStop = false
+                    onStop()
+                }) { Text("終了する") }
+            },
+        )
     }
 }
 
