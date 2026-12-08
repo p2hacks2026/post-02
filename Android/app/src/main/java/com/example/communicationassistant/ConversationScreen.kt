@@ -1,7 +1,7 @@
 package com.example.communicationassistant
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -18,21 +18,24 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 private val PanelColor = Color(0xFFF0F0F0)
+private val SelfSpeechColor = Color(0xFFFFC400)
+private val OtherSpeechColor = Color(0xFFB3B3B3)
 private val PanelShape = RoundedCornerShape(20.dp)
 private val ConversationDate = DateTimeFormatter.ofPattern("yyyy / MM / dd  HH:mm", Locale.ROOT)
 
@@ -46,24 +49,27 @@ internal fun ConversationScreen(
     deleteVoiceProfile: () -> Unit,
     sendDummyNotification: (() -> Unit)?,
 ) {
-    var expanded by rememberSaveable { mutableStateOf<String?>(null) }
-    var showRecording by rememberSaveable { mutableStateOf(false) }
+    var selectedLogId by rememberSaveable { mutableStateOf<String?>(null) }
+    var dismissedRecording by rememberSaveable { mutableStateOf<String?>(null) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
     val active = state.phase.busy
-    val recording = active && showRecording
+    val activeConversation = active && !state.enrolling
+    val recordingId = state.startedAt?.toString()
+    val recording = activeConversation && dismissedRecording != recordingId
+    val selectedLog = state.history.firstOrNull { it.result.id == selectedLogId }
+    val homeScroll = rememberScrollState()
     val error = state.error ?: state.result?.error
 
-    LaunchedEffect(active) {
-        if (!active) showRecording = false
-    }
-    BackHandler(recording || (!active && expanded != null)) {
-        if (recording) showRecording = false else expanded = null
+    BackHandler(recording || selectedLog != null) {
+        if (recording) dismissedRecording = recordingId else selectedLogId = null
     }
 
     Scaffold(containerColor = Color.White, contentColor = Color.Black) { insets ->
         Box(Modifier.fillMaxSize().padding(insets)) {
             if (recording) {
-                RecordingScreen(state, onBack = { showRecording = false })
+                RecordingScreen(state, onBack = { dismissedRecording = recordingId }, onStop = stop)
+            } else if (selectedLog != null) {
+                HistoryDetailScreen(selectedLog, onBack = { selectedLogId = null })
             } else {
                 Column(
                     Modifier.widthIn(max = 520.dp).fillMaxSize()
@@ -77,10 +83,14 @@ internal fun ConversationScreen(
                     }
                     Surface(
                         onClick = {
-                            if (active) stop() else start(false)
+                            when {
+                                activeConversation -> dismissedRecording = null
+                                active -> stop()
+                                else -> start(false)
+                            }
                         },
-                        enabled = state.phase != Phase.Finishing,
-                        color = PanelColor,
+                        enabled = !state.enrolling || state.phase != Phase.Finishing,
+                        color = if (active) PanelColor else Color(0xFFE6E6E6),
                         contentColor = Color.Black,
                         shape = RoundedCornerShape(75.dp),
                         modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 30.dp)
@@ -100,33 +110,22 @@ internal fun ConversationScreen(
                             )
                             if (state.phase == Phase.Recording) {
                                 Text(
-                                    if (state.enrolling) "タップで録音終了" else "タップで会話終了", fontSize = 13.sp, lineHeight = 16.sp,
+                                    if (state.enrolling) "タップで録音終了" else "タップで会話画面へ",
+                                    fontSize = 13.sp, lineHeight = 16.sp,
                                     modifier = Modifier.align(Alignment.TopCenter).padding(top = 83.dp),
                                 )
                             }
                         }
                     }
                     Column(
-                        Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
+                        Modifier.fillMaxWidth().weight(1f).verticalScroll(homeScroll)
                             .padding(horizontal = 39.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Spacer(Modifier.height(if (active) 64.dp else 12.dp))
+                        Spacer(Modifier.height(12.dp))
                         if (active && state.enrolling) {
                             Text("静かな場所で一人で約20秒話してください。")
-                        } else if (active) {
-                            ConversationCard(
-                                title = state.startedAt?.format(ConversationDate) ?: title,
-                                onClick = { showRecording = true },
-                            )
-                            state.result?.let { result ->
-                                if (result.realtime) LiveTranscript(result)
-                                result.warning?.let { warning ->
-                                    Notice(warning.message(), urgent = false)
-                                }
-                                result.speakers.forEach { SpeakerCard(it) }
-                            }
-                        } else {
+                        } else if (!active) {
                             Text("過去の会話", fontSize = 19.sp, lineHeight = 23.sp)
                             Spacer(Modifier.height(7.dp))
                             if (error != null) Notice(error, urgent = true)
@@ -137,12 +136,10 @@ internal fun ConversationScreen(
                                 Text("会話の記録はまだありません。", style = MaterialTheme.typography.bodyMedium)
                             }
                             state.history.forEach { log ->
-                                val open = expanded == log.result.id
                                 ConversationCard(
                                     title = log.startedAt.format(ConversationDate),
-                                    expanded = open,
-                                    onClick = { expanded = if (open) null else log.result.id },
-                                ) { ResultDetails(log.result) }
+                                    onClick = { selectedLogId = log.result.id },
+                                )
                             }
                             TextButton(onClick = { showSettings = true }) { Text("接続設定") }
                             if (sendDummyNotification != null) {
@@ -207,35 +204,37 @@ internal fun ConversationScreen(
 private fun ConversationCard(
     title: String,
     onClick: () -> Unit,
-    expanded: Boolean? = null,
-    details: @Composable () -> Unit = {},
 ) {
-    Column(
-        Modifier.fillMaxWidth().clip(PanelShape).background(PanelColor).animateContentSize(),
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 88.dp).clip(PanelShape).background(PanelColor)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(start = 33.dp, end = 22.dp, top = 12.dp, bottom = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = if (expanded == true) 72.dp else 88.dp)
-                .clickable(role = Role.Button, onClick = onClick)
-                .semantics {
-                    if (expanded != null) stateDescription = if (expanded) "展開済み" else "折りたたみ済み"
-                }
-                .padding(
-                    start = 33.dp, end = 22.dp,
-                    top = if (expanded == true) 20.dp else 12.dp,
-                    bottom = if (expanded == true) 4.dp else 12.dp,
-                ),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        Text(title, Modifier.weight(1f), fontSize = 19.sp, lineHeight = 23.sp)
+        Triangle(90f)
+    }
+}
+
+@Composable
+private fun HistoryDetailScreen(log: ConversationLog, onBack: () -> Unit) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        Column(
+            Modifier.widthIn(max = 520.dp).fillMaxSize()
+                .padding(horizontal = 39.dp, vertical = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Text(title, Modifier.weight(1f), fontSize = 19.sp, lineHeight = 23.sp)
-            Triangle(if (expanded == true) 180f else 90f)
-        }
-        if (expanded == true) {
+            ConversationHeader("過去の会話", onBack)
             Column(
-                Modifier.heightIn(max = 418.dp).verticalScroll(rememberScrollState())
-                    .padding(horizontal = 36.dp),
-            ) { details() }
-            Spacer(Modifier.height(49.dp))
+                Modifier.fillMaxWidth().clip(PanelShape).background(PanelColor)
+                    .verticalScroll(rememberScrollState()).padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Text(log.startedAt.format(ConversationDate), fontSize = 19.sp, lineHeight = 23.sp)
+                SpeechBalance(log.result.speakers)
+                ConversationFeedback(log.result, waiting = false)
+            }
         }
     }
 }
@@ -250,61 +249,71 @@ private fun Triangle(rotation: Float) {
 }
 
 @Composable
-private fun RecordingScreen(state: SessionUiState, onBack: () -> Unit) {
-    val result = state.result
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-            .padding(start = 39.dp, end = 39.dp, top = 76.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onBack, modifier = Modifier.semantics {
-                contentDescription = "ホームに戻る"
-            }) {
-                Box(Modifier.padding(start = 14.dp)) { Triangle(-90f) }
-            }
-            Text(state.startedAt?.format(ConversationDate).orEmpty(), fontSize = 19.sp, lineHeight = 23.sp)
+private fun ConversationHeader(title: String, onBack: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onBack, modifier = Modifier.semantics {
+            contentDescription = "ホームに戻る"
+        }) {
+            Triangle(-90f)
         }
-        Spacer(Modifier.height(0.dp))
-        Row(
-            Modifier.fillMaxWidth().height(30.dp).clip(PanelShape).background(PanelColor),
+        Text(title, fontSize = 19.sp, lineHeight = 23.sp)
+    }
+}
+
+@Composable
+private fun RecordingScreen(state: SessionUiState, onBack: () -> Unit, onStop: () -> Unit) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        Column(
+            Modifier.widthIn(max = 520.dp).fillMaxSize().verticalScroll(rememberScrollState())
+                .padding(start = 39.dp, end = 39.dp, top = 48.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            val colors = listOf(Color(0xFF727272), Color(0xFFA0A0A0), Color(0xFFC1C1C1))
-            result?.speakers?.filter { it.share > 0 }?.forEachIndexed { index, speaker ->
-                Box(Modifier.weight(speaker.share.toFloat()).fillMaxHeight().background(colors[index % colors.size]))
+            ConversationHeader(state.startedAt?.format(ConversationDate).orEmpty(), onBack)
+            val phaseText = when (state.phase) {
+                Phase.Connecting -> "接続中"
+                Phase.Finishing -> "集計中"
+                else -> "会話中"
             }
-        }
-        val phaseText = when (state.phase) {
-            Phase.Connecting -> "接続中"
-            Phase.Finishing -> "送信・解析を完了中"
-            else -> if (state.mode == CaptureMode.Demo) "デモ送信中" else "録音・送信中"
-        }
-        Text(phaseText, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-        if (result != null) {
-            Text("送信済み ${clock(result.receivedSeconds)}  ·  解析済み ${clock(result.analyzedSeconds)}")
-            if (result.realtime) LiveTranscript(result)
-            ResultDetails(result)
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(phaseText, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                Button(onStop, enabled = state.phase != Phase.Finishing) { Text("会話を終了") }
+            }
+            SpeechBalance(state.result?.speakers.orEmpty())
+            ConversationFeedback(state.result, waiting = true)
         }
     }
 }
 
 @Composable
-private fun LiveTranscript(result: SessionResult) {
-    val partial = result.partialTranscript.isNotBlank()
-    val latest = result.transcript.lastOrNull()
+private fun SpeechBalance(speakers: List<Speaker>) {
+    val hasSpeech = speakers.any { it.share > 0 }
+    val selfShare = (speakers.firstOrNull { it.id == 0 }?.share ?: 0.0).coerceIn(0.0, 1.0)
+    val otherShare = speakers.filter { it.id != 0 }.sumOf { it.share }.coerceIn(0.0, 1.0)
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("発話割合", style = MaterialTheme.typography.titleMedium)
+        Canvas(Modifier.fillMaxWidth().height(30.dp).clip(PanelShape)) {
+            drawRect(if (hasSpeech) OtherSpeechColor else PanelColor)
+            val divider = size.width * selfShare.toFloat()
+            val wave = min(4.dp.toPx(), min(divider, size.width - divider))
+            drawPath(
+                Path().apply {
+                    moveTo(0f, 0f)
+                    lineTo(divider, 0f)
+                    cubicTo(divider + wave, size.height / 3f, divider - wave, size.height * 2f / 3f, divider, size.height)
+                    lineTo(0f, size.height)
+                    close()
+                },
+                SelfSpeechColor,
+            )
+        }
         Text(
-            when {
-                partial && result.partialIsSelf -> "文字起こし中（暫定） · 自分"
-                partial -> "文字起こし中（暫定）"
-                latest != null -> "直近の文字起こし · ${speakerName(latest.speaker)}"
-                else -> "文字起こし中"
-            },
-            style = MaterialTheme.typography.titleMedium,
-        )
-        Text(
-            if (partial) result.partialTranscript else latest?.text ?: "音声を認識するとここに表示されます。",
-            style = MaterialTheme.typography.bodyLarge,
+            if (hasSpeech) "自分 ${percent(selfShare)}  ·  その他 ${percent(otherShare)}"
+            else "集計できる発話がまだありません。",
+            style = MaterialTheme.typography.bodyMedium,
         )
     }
 }
@@ -312,29 +321,19 @@ private fun LiveTranscript(result: SessionResult) {
 private fun speakerName(id: Int) = if (id == 0) "自分" else "話者$id"
 
 @Composable
-private fun ResultDetails(result: SessionResult) {
+private fun ConversationFeedback(result: SessionResult?, waiting: Boolean) {
+    val feedback = result?.feedback ?: listOfNotNull(result?.warning?.message())
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        result.warning?.let { warning ->
-            Notice(warning.message(), urgent = false)
-        }
-        if (result.speakers.isEmpty()) {
+        Text("要約", style = MaterialTheme.typography.titleMedium)
+        Text(result?.summary ?: if (waiting) "要約を待っています。" else "要約はありません。")
+        Spacer(Modifier.height(8.dp))
+        Text("フィードバック", style = MaterialTheme.typography.titleMedium)
+        if (feedback.isEmpty()) {
             Text(
-                when {
-                    result.analyzedSeconds > 0 -> "発話を検出できませんでした。"
-                    result.status == "complete" -> "集計できる発話がありません。"
-                    else -> "最初の解析結果を待っています。"
-                },
+                if (waiting) "フィードバックはまだありません。" else "フィードバックはありません。",
             )
-        } else {
-            Text("話者別の集計", style = MaterialTheme.typography.titleMedium)
-            result.speakers.forEach { SpeakerCard(it) }
         }
-        Text("文字起こし", style = MaterialTheme.typography.titleMedium)
-        if (result.transcript.isEmpty()) Text("表示できる文字起こしはまだありません。")
-        result.transcript.asReversed().forEach { line ->
-            Text("${clock(line.start)}  ·  ${speakerName(line.speaker)}", style = MaterialTheme.typography.labelLarge)
-            Text(line.text, style = MaterialTheme.typography.bodyLarge)
-        }
+        feedback.forEach { Notice(it, urgent = false) }
     }
 }
 
@@ -352,33 +351,6 @@ private fun Notice(message: String, urgent: Boolean) {
     }
 }
 
-@Composable
-private fun SpeakerCard(speaker: Speaker) {
-    Card(
-        shape = PanelShape,
-        colors = CardDefaults.cardColors(containerColor = PanelColor, contentColor = Color.Black),
-    ) {
-        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(speakerName(speaker.id), style = MaterialTheme.typography.titleMedium)
-                Text(percent(speaker.share), style = MaterialTheme.typography.titleMedium)
-            }
-            LinearProgressIndicator(
-                progress = { speaker.share.toFloat() },
-                modifier = Modifier.fillMaxWidth(),
-                color = Color(0xFF727272),
-                trackColor = Color(0xFFD9D9D9),
-            )
-            Text("${String.format(Locale.ROOT, "%.1f", speaker.seconds)}秒  ·  ${speaker.turns}回")
-        }
-    }
-}
-
 private fun percent(value: Double) = "${(value * 100).roundToInt()}%"
 
 internal fun BalanceWarning.message() = "発話の偏り  ·  ${speakerName(speaker)}が${percent(share)}を占めています。"
-
-private fun clock(seconds: Double): String {
-    val whole = seconds.toInt()
-    return String.format(Locale.ROOT, "%02d:%02d", whole / 60, whole % 60)
-}
