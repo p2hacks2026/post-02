@@ -4,10 +4,12 @@ import { pathToFileURL } from 'node:url';
 import {
     BYTES_PER_SECOND, MAX_SECONDS, demoSegments, summarize, transcribe,
 } from './analysis.mjs';
+import { openSpeechmatics, SELF_LABEL } from './speechmatics.mjs';
 
 const MAX_BYTES = MAX_SECONDS * BYTES_PER_SECOND;
 const MAX_SESSIONS = 8;
 const IDLE_MS = 5 * 60_000;
+const MAX_PROFILE_BYTES = 128 * 1024;
 
 class RequestError extends Error {
     constructor(status, message) {
@@ -23,6 +25,10 @@ function readState(session) {
         receivedSeconds: session.bytes / BYTES_PER_SECOND,
         analyzedSeconds: session.analyzedBytes / BYTES_PER_SECOND,
         error: session.error,
+        realtime: Boolean(session.stream),
+        partialTranscript: session.partialTranscript ?? '',
+        partialIsSelf: session.partialIsSelf || undefined,
+        voiceProfile: session.status === 'complete' ? session.voiceProfile : undefined,
         ...session.analysis,
     };
 }
@@ -32,14 +38,75 @@ function reply(response, status, data) {
     response.end(JSON.stringify(data));
 }
 
-export function createBackend({ analyzeAudio } = {}) {
+async function readVoiceProfile(request) {
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of request) {
+        size += chunk.length;
+        if (size > MAX_PROFILE_BYTES) throw new RequestError(413, '声の登録データが大きすぎます。');
+        chunks.push(chunk);
+    }
+    if (size === 0) return undefined;
+    let identifiers;
+    try {
+        identifiers = JSON.parse(Buffer.concat(chunks)).voiceProfile;
+    } catch {
+        throw new RequestError(400, '声の登録データが不正です。');
+    }
+    if (!Array.isArray(identifiers) || !identifiers.length || identifiers.length > 50 ||
+        identifiers.some(id => typeof id !== 'string' || !id) || new Set(identifiers).size !== identifiers.length) {
+        throw new RequestError(400, '声の登録データが不正です。');
+    }
+    return identifiers;
+}
+
+export function createBackend({ analyzeAudio, streamAudio } = {}) {
     const sessions = new Map();
+    const microphoneAvailable = Boolean(analyzeAudio || streamAudio);
 
     function pruneSessions() {
         const cutoff = Date.now() - IDLE_MS;
         for (const [id, session] of sessions) {
-            if (!session.running && session.lastSeen <= cutoff) sessions.delete(id);
+            if (!session.running && session.lastSeen <= cutoff) {
+                session.stream?.close();
+                sessions.delete(id);
+            }
         }
+    }
+
+    function startRealtime(session, identifiers) {
+        const words = [];
+        return streamAudio({
+            partial(text, speaker) {
+                session.partialTranscript = text;
+                session.partialIsSelf = Boolean(identifiers && speaker === SELF_LABEL);
+            },
+            final(segments, end) {
+                session.partialTranscript = '';
+                session.partialIsSelf = false;
+                if (session.mode !== 'enroll') {
+                    words.push(...segments);
+                    session.analysis = summarize(words, session.bytes / BYTES_PER_SECOND, identifiers ? SELF_LABEL : undefined);
+                }
+                if (Number.isFinite(end)) {
+                    session.analyzedBytes = Math.max(session.analyzedBytes, Math.min(session.bytes, Math.round(end * BYTES_PER_SECOND)));
+                }
+            },
+            complete(voiceProfile) {
+                session.partialTranscript = '';
+                session.partialIsSelf = false;
+                session.voiceProfile = voiceProfile;
+                session.analyzedBytes = session.bytes;
+                session.status = 'complete';
+            },
+            warning(message) { session.error = message; },
+            error(message) {
+                session.partialTranscript = '';
+                session.partialIsSelf = false;
+                session.error = message;
+                session.status = 'failed';
+            },
+        }, { enroll: session.mode === 'enroll', identifiers });
     }
 
     function scheduleAnalysis(session) {
@@ -87,14 +154,16 @@ export function createBackend({ analyzeAudio } = {}) {
         const { pathname, searchParams } = new URL(request.url, 'http://localhost');
         const method = request.method;
         if (method === 'GET' && pathname === '/health') {
-            return reply(response, 200, { microphoneAvailable: Boolean(analyzeAudio), maxSeconds: MAX_SECONDS });
+            return reply(response, 200, { microphoneAvailable, maxSeconds: MAX_SECONDS });
         }
         if (method === 'POST' && pathname === '/sessions') {
             const mode = searchParams.get('mode');
-            if (mode !== 'demo' && mode !== 'microphone') throw new RequestError(400, '録音モードが不明です。');
-            if (mode === 'microphone' && !analyzeAudio) {
-                throw new RequestError(503, 'マイク録音にはサーバーの OPENAI_API_KEY が必要です。デモはすぐに試せます。');
+            if (mode !== 'demo' && mode !== 'microphone' && mode !== 'enroll') throw new RequestError(400, '録音モードが不明です。');
+            if (mode === 'enroll' && !streamAudio) throw new RequestError(503, '声の登録にはSpeechmaticsでの起動が必要です。');
+            if (mode === 'microphone' && !microphoneAvailable) {
+                throw new RequestError(503, 'マイク録音にはサーバーの SPEECHMATICS_API_KEY または OPENAI_API_KEY が必要です。');
             }
+            const identifiers = mode === 'microphone' && streamAudio ? await readVoiceProfile(request) : undefined;
             pruneSessions();
             if (sessions.size >= MAX_SESSIONS) {
                 const removable = [...sessions.values()].find(session => ['complete', 'failed'].includes(session.status));
@@ -102,10 +171,11 @@ export function createBackend({ analyzeAudio } = {}) {
             }
             if (sessions.size >= MAX_SESSIONS) throw new RequestError(429, 'サーバーの録音枠が空くまでお待ちください。');
             const session = {
-                id: randomUUID(), mode, status: 'recording', chunks: [], bytes: 0,
+                id: randomUUID(), mode, status: 'recording', chunks: [], bytes: 0, nextSequence: 0,
                 attemptedBytes: 0, analyzedBytes: 0, running: false, finished: false,
                 lastSeen: Date.now(), error: null, analysis: summarize([], 0),
             };
+            if (mode !== 'demo' && streamAudio) session.stream = startRealtime(session, identifiers);
             sessions.set(session.id, session);
             return reply(response, 201, readState(session));
         }
@@ -116,10 +186,19 @@ export function createBackend({ analyzeAudio } = {}) {
         session.lastSeen = Date.now();
         if (method === 'GET' && !match[2]) return reply(response, 200, readState(session));
         if (method === 'POST' && match[2] === 'finish') {
-            if (!session.finished) {
+            if (!session.finished && session.status === 'recording') {
                 session.finished = true;
                 session.status = 'processing';
-                scheduleAnalysis(session);
+                if (session.mode === 'enroll' && session.bytes < 5 * BYTES_PER_SECOND) {
+                    session.stream.close();
+                    session.error = '声を登録するには5秒以上録音してください。';
+                    session.status = 'failed';
+                } else if (session.stream && session.bytes > 0) {
+                    session.stream.finish();
+                } else {
+                    session.stream?.close();
+                    scheduleAnalysis(session);
+                }
             }
             return reply(response, 200, readState(session));
         }
@@ -136,12 +215,21 @@ export function createBackend({ analyzeAudio } = {}) {
             const chunk = Buffer.concat(pieces);
             const sequence = Number(match[3]);
             if (chunk.length !== length) throw new RequestError(400, '音声チャンクが途中で切れています。');
+            if (session.status === 'failed') throw new RequestError(502, session.error);
             if (session.finished) throw new RequestError(409, 'このセッションは録音を終了しています。');
-            if (sequence !== session.chunks.length) throw new RequestError(409, '音声チャンクの順序が不正です。');
+            if (sequence !== session.nextSequence) throw new RequestError(409, '音声チャンクの順序が不正です。');
+            if (session.mode === 'enroll' && session.bytes + length > 30 * BYTES_PER_SECOND) {
+                throw new RequestError(413, '声の登録は最大30秒です。');
+            }
             if (session.bytes + length > MAX_BYTES) throw new RequestError(413, '録音は最大5分です。');
-            session.chunks.push(chunk);
+            session.nextSequence++;
             session.bytes += chunk.length;
-            scheduleAnalysis(session);
+            if (session.stream) {
+                session.stream.send(chunk);
+            } else {
+                session.chunks.push(chunk);
+                scheduleAnalysis(session);
+            }
             return reply(response, 200, readState(session));
         }
         throw new RequestError(404, '操作が見つかりません。');
@@ -157,16 +245,23 @@ export function createBackend({ analyzeAudio } = {}) {
         });
     });
     const cleanup = setInterval(pruneSessions, 60_000).unref();
-    server.on('close', () => clearInterval(cleanup));
+    server.on('close', () => {
+        clearInterval(cleanup);
+        for (const session of sessions.values()) session.stream?.close();
+    });
     return server;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
     const apiKey = process.env.OPENAI_API_KEY?.trim();
+    const speechmaticsKey = process.env.SPEECHMATICS_API_KEY?.trim();
     const host = process.env.HOST || '127.0.0.1';
     const port = Number(process.env.PORT || 8765);
     const analyzeAudio = apiKey ? pcm => transcribe(pcm, apiKey) : undefined;
-    createBackend({ analyzeAudio }).listen(port, host, () => {
-        console.log(`CommunicationAssistant: http://${host}:${port} (${apiKey ? 'マイク / デモ' : 'デモのみ'})`);
+    const streamAudio = speechmaticsKey
+        ? (callbacks, options) => openSpeechmatics(speechmaticsKey, callbacks, WebSocket, options) : undefined;
+    const mode = speechmaticsKey ? 'Speechmatics Realtime / デモ' : apiKey ? 'OpenAI / デモ' : 'デモのみ';
+    createBackend({ analyzeAudio, streamAudio }).listen(port, host, () => {
+        console.log(`CommunicationAssistant: http://${host}:${port} (${mode})`);
     });
 }

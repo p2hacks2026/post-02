@@ -24,7 +24,10 @@ internal suspend fun captureDemo(stopping: () -> Boolean, send: (ByteArray) -> U
 }
 
 @SuppressLint("MissingPermission") // The activity requests RECORD_AUDIO before starting this path.
-internal suspend fun captureMicrophone(stopping: () -> Boolean, send: (ByteArray) -> Unit) {
+internal suspend fun captureMicrophone(
+    realtime: Boolean, stopping: () -> Boolean, send: (ByteArray) -> Unit,
+    maxSeconds: Int = MAX_RECORDING_SECONDS,
+) {
     if (stopping()) return
     val channel = AudioFormat.CHANNEL_IN_MONO
     val encoding = AudioFormat.ENCODING_PCM_16BIT
@@ -41,10 +44,11 @@ internal suspend fun captureMicrophone(stopping: () -> Boolean, send: (ByteArray
         check(recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "マイクを開始できませんでした。" }
 
         val samples = ShortArray(READ_SAMPLES)
-        var chunk = ByteArray(BYTES_PER_CHUNK)
+        val chunkBytes = if (realtime) BYTES_PER_CHUNK / 4 else BYTES_PER_CHUNK
+        var chunk = ByteArray(chunkBytes)
         var used = 0
-        var completed = 0
-        while (!stopping() && completed < MAX_RECORDING_SECONDS) {
+        var completedBytes = 0
+        while (!stopping() && completedBytes < maxSeconds * BYTES_PER_CHUNK) {
             currentCoroutineContext().ensureActive()
             val count = recorder.read(samples, 0, minOf(samples.size, (chunk.size - used) / 2), AudioRecord.READ_BLOCKING)
             check(count > 0) { "マイクの読み取りが中断されました ($count)。" }
@@ -55,9 +59,9 @@ internal suspend fun captureMicrophone(stopping: () -> Boolean, send: (ByteArray
             }
             if (used == chunk.size) {
                 send(chunk)
-                completed++
+                completedBytes += chunk.size
                 used = 0
-                chunk = ByteArray(BYTES_PER_CHUNK)
+                chunk = ByteArray(chunkBytes)
             }
         }
         if (used > 0) send(chunk.copyOf(used))

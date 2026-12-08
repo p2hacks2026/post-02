@@ -4,7 +4,7 @@
 
 ## デモを試す
 
-1. Node.js 22以降を使い、このフォルダでバックエンドを起動します。追加パッケージのインストールは不要です。
+1. Node.js 24以降を使い、このフォルダでバックエンドを起動します。追加パッケージのインストールは不要です。
 
    ```powershell
    node backend/server.mjs
@@ -17,21 +17,32 @@ USB接続の実機で試す場合は、USBデバッグを有効にしてPCで `a
 
 通知だけを確認するには、デバッグ版の「ダミー通知を送信」を押します。Android 13以降で許可を求められたら「許可」を選び、通知欄に「会話フィードバック」が表示されることを確認してください。サーバーの起動は不要です。
 
-プロジェクトを移動した後に `Could not set process working directory` が出る場合は、Android Studioの **File → Open** で `settings.gradle.kts` がある現在のフォルダを開き、Gradleの同期が完了してからビルドしてください。このPCでの現在のパスは `C:\Users\Tomisuke\Local\Activity\bikkuri\CommunicationAssistant` です。
+プロジェクトを移動した後に `Could not set process working directory` が出る場合は、Android Studioの **File → Open** で `settings.gradle.kts` がある現在のフォルダを開き、Gradleの同期が完了してからビルドしてください。このPCでの現在のパスは `C:\Users\Tomisuke\Local\Activity\bikkuri\Android` です。
 
 ## マイクで試す
 
-バックエンドを停止し、OpenAI APIキーを設定したPowerShellから起動し直します。アプリで「マイク」を選んで「録音を開始」を押し、マイクへのアクセスを許可します。録音中の音声はPCのバックエンドからOpenAI APIへ送信されます。APIキーはPCの環境変数で管理します。[話者分離付き文字起こし](https://developers.openai.com/api/docs/guides/speech-to-text)
+起動中のバックエンドを `Ctrl+C` で停止し、`Android` フォルダから以下を実行します。今のPowerShellにキーが設定されていない場合は入力欄が表示されます。Speechmatics APIキーを貼り付けてEnterを押します。入力したキーは画面に表示されません。
 
 ```powershell
-$env:OPENAI_API_KEY = [System.Net.NetworkCredential]::new('', (Read-Host 'OpenAI API key' -AsSecureString)).Password
-node backend/server.mjs
+.\start-speechmatics.ps1
 ```
+
+起動ログに `Speechmatics Realtime / デモ` と表示されたら、上記の接続方法で最新版のアプリからPCに接続します。「マイク」で録音を始めて話すと、「文字起こし中（暫定）」に認識途中のテキストが表示されます。二人で交互に話すと、確定した発話から話者別の集計が更新されます。「停止して集計」で末尾の確定結果を受け取ります。
+
+バックエンドからSpeechmatics Realtime APIのグローバルエンドポイントへWebSocketで音声を送り、日本語で話者分離します。Speechmatics利用時の発話時間は、認識された単語の時間区間を合計します。APIキーはPC側の環境変数で管理します。両方のキーを設定した場合はSpeechmaticsを使用し、`OPENAI_API_KEY` のみ設定した場合はOpenAIを使用します。[Speechmatics Realtime API](https://docs.speechmatics.com/api-ref/realtime-transcription-websocket)
+
+## 自分の声を登録する
+
+1. Speechmaticsでバックエンドを起動し、Androidアプリの「マイク」で「自分の声を登録」を押します。
+2. 録音が始まったら、静かな場所で一人で約20秒話します。20秒で録音が終了し、声の登録が始まります。
+3. 「自分の声を登録しました」と表示されたら、「録音を開始」で会話を録音します。Speechmaticsが登録した声と照合できた発話は「自分」、その他の発話は「話者1」などと表示します。
+
+アプリはSpeechmaticsが返す話者識別子を、接続先URLごとに端末に保存します。「自分の声を再登録」で更新し、「登録を削除」で端末から削除できます。Speechmaticsのプロジェクトを切り替えた場合は、声を再登録してください。[Speechmaticsの話者識別](https://docs.speechmatics.com/speech-to-text/realtime/speaker-identification)
 
 ## 集計の仕様
 
-- Androidはモノラル16 kHz・16 bitのPCMを1秒ごとにHTTPで送ります。受信済みと解析済みの長さを別々に表示します。停止時は1秒に満たない末尾も送ってから最終解析を待ちます。
-- マイクモードは約12秒分を受信すると初回の解析を始め、以降は録音が長くなるにつれて解析間隔を広げます。画面反映にはAPI応答時間が加わります。話者を区間ごとに付け直す影響を抑えるため、その時点の録音全体を解析して結果を更新します。解析のたびに録音全体がAPIの処理対象になり、暫定結果の話者番号や文字起こしは更新時に変わることがあります。文字起こしは直近150件を表示します。
+- Androidはモノラル16 kHz・16 bitのPCMを、Speechmatics利用時は約0.25秒ごと、それ以外は1秒ごとにHTTPで送ります。停止時はチャンクに満たない末尾も送ります。受信済みと確定済みの長さを別々に表示します。
+- Speechmaticsの暫定テキストは認識が進むたびに置き換わります。確定した発話を集計に加え、文字起こしは直近150件を表示します。OpenAI利用時は約12秒分から解析を始め、その時点の録音全体を解析して結果を更新します。
 - 発話時間は検出された区間の合計です。同一話者の区間が重なる場合は重複分を一度だけ数えます。同一話者の区間が0.8秒以内で続き、間に別の話者の区間が始まらなければ、発話回数はまとめて1回とします。
 - 発話割合は、各話者の発話秒数を全話者の発話秒数の合計で割って求めます。合計10秒以上の発話があり、一人が70%以上を占めると画面に警告を出します。セッション中に警告を受信するとAndroid通知も表示します。同じ話者の警告が連続する間は通知は一度だけです。
 - 録音はアプリの画面を離れた時点か、5分で終了します。音声と結果はバックエンドのメモリで扱います。最終解析後に音声を破棄し、セッションは最後のアクセスから約5分で期限切れになります。
