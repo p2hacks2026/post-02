@@ -22,21 +22,23 @@ import com.example.communicationassistant.ui.theme.CommunicationAssistantTheme
 
 class MainActivity : ComponentActivity() {
     private val session by lazy { ViewModelProvider(this)[SessionViewModel::class.java] }
+    private var enrollAfterPermission = false
     private var dummyAfterPermission = false
     private val microphonePermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted && session.state.value.mode == CaptureMode.Microphone) startWithNotifications()
+        if (granted && session.state.value.mode == CaptureMode.Microphone) startWithNotifications(enrollAfterPermission)
         if (!granted) session.microphoneDenied()
     }
     private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (dummyAfterPermission) {
             if (granted) sendDummyNotification() else showNotificationsDisabled()
         } else {
-            session.start()
+            session.start(enroll = false)
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enrollAfterPermission = savedInstanceState?.getBoolean("enrollAfterPermission") ?: false
         dummyAfterPermission = savedInstanceState?.getBoolean("dummyAfterPermission") ?: false
         val debug = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
         enableEdgeToEdge(
@@ -53,28 +55,30 @@ class MainActivity : ComponentActivity() {
                 }
                 ConversationScreen(
                     state, session::changeServer, session::changeMode, ::start, session::stop,
-                    if (debug) ::requestDummyNotification else null,
+                    session::deleteVoiceProfile, if (debug) ::requestDummyNotification else null,
                 )
             }
         }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("enrollAfterPermission", enrollAfterPermission)
         outState.putBoolean("dummyAfterPermission", dummyAfterPermission)
         super.onSaveInstanceState(outState)
     }
 
-    private fun start() {
+    private fun start(enroll: Boolean) {
         val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         if (session.state.value.mode == CaptureMode.Microphone && !granted) {
+            enrollAfterPermission = enroll
             microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
         } else {
-            startWithNotifications()
+            startWithNotifications(enroll)
         }
     }
 
-    private fun startWithNotifications() {
-        if (!requestNotificationPermission(dummy = false)) session.start()
+    private fun startWithNotifications(enroll: Boolean) {
+        if (enroll || !requestNotificationPermission(dummy = false)) session.start(enroll)
     }
 
     private fun requestDummyNotification() {

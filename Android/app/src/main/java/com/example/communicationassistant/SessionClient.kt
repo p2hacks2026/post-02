@@ -4,6 +4,7 @@ import java.net.HttpURLConnection
 import java.net.URI
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 
 internal data class Speaker(val id: Int, val seconds: Double, val turns: Int, val share: Double)
@@ -18,6 +19,10 @@ internal data class SessionResult(
     val transcript: List<TranscriptLine>,
     val warning: BalanceWarning?,
     val error: String?,
+    val realtime: Boolean,
+    val partialTranscript: String,
+    val partialIsSelf: Boolean,
+    val voiceProfile: String?,
 )
 
 internal class SessionClient(server: String) {
@@ -31,7 +36,11 @@ internal class SessionClient(server: String) {
         throw IllegalArgumentException("サーバーURLを確認してください。例 http://10.0.2.2:8765")
     }
 
-    suspend fun start(mode: CaptureMode) = request("POST", "/sessions?mode=${mode.apiName}")
+    suspend fun start(mode: CaptureMode, voiceProfile: String?) = request(
+        "POST", "/sessions?mode=${mode.apiName}",
+        voiceProfile?.let { JSONObject().put("voiceProfile", JSONArray(it)).toString().toByteArray() },
+        contentType = "application/json",
+    )
 
     suspend fun send(id: String, sequence: Int, pcm: ByteArray) =
         request("PUT", "/sessions/$id/audio/$sequence", pcm)
@@ -40,7 +49,10 @@ internal class SessionClient(server: String) {
 
     suspend fun status(id: String) = request("GET", "/sessions/$id")
 
-    private suspend fun request(method: String, path: String, body: ByteArray? = null): SessionResult =
+    private suspend fun request(
+        method: String, path: String, body: ByteArray? = null,
+        contentType: String = "application/octet-stream",
+    ): SessionResult =
         withContext(Dispatchers.IO) {
             val connection = URI(root + path).toURL().openConnection() as HttpURLConnection
             try {
@@ -52,7 +64,7 @@ internal class SessionClient(server: String) {
                 if (body != null) {
                     connection.doOutput = true
                     connection.setFixedLengthStreamingMode(body.size)
-                    connection.setRequestProperty("Content-Type", "application/octet-stream")
+                    connection.setRequestProperty("Content-Type", contentType)
                     connection.outputStream.use { it.write(body) }
                 }
                 val code = connection.responseCode
@@ -88,6 +100,10 @@ internal class SessionClient(server: String) {
                 BalanceWarning(it.getInt("speaker"), it.getDouble("share"))
             },
             error = if (json.isNull("error")) null else json.getString("error"),
+            realtime = json.optBoolean("realtime"),
+            partialTranscript = json.optString("partialTranscript"),
+            partialIsSelf = json.optBoolean("partialIsSelf"),
+            voiceProfile = json.optJSONArray("voiceProfile")?.toString(),
         )
     }
 }

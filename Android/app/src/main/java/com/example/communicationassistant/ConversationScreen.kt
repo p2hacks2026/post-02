@@ -41,8 +41,9 @@ internal fun ConversationScreen(
     state: SessionUiState,
     changeServer: (String) -> Unit,
     changeMode: (CaptureMode) -> Unit,
-    start: () -> Unit,
+    start: (Boolean) -> Unit,
     stop: () -> Unit,
+    deleteVoiceProfile: () -> Unit,
     sendDummyNotification: (() -> Unit)?,
 ) {
     var expanded by rememberSaveable { mutableStateOf<String?>(null) }
@@ -70,13 +71,13 @@ internal fun ConversationScreen(
                 ) {
                     val title = when (state.phase) {
                         Phase.Connecting -> "接続中"
-                        Phase.Recording -> "会話中"
-                        Phase.Finishing -> "集計中"
+                        Phase.Recording -> if (state.enrolling) "声を録音中" else "会話中"
+                        Phase.Finishing -> if (state.enrolling) "登録中" else "集計中"
                         else -> "会話開始"
                     }
                     Surface(
                         onClick = {
-                            if (active) stop() else start()
+                            if (active) stop() else start(false)
                         },
                         enabled = state.phase != Phase.Finishing,
                         color = PanelColor,
@@ -99,7 +100,7 @@ internal fun ConversationScreen(
                             )
                             if (state.phase == Phase.Recording) {
                                 Text(
-                                    "タップで会話終了", fontSize = 13.sp, lineHeight = 16.sp,
+                                    if (state.enrolling) "タップで録音終了" else "タップで会話終了", fontSize = 13.sp, lineHeight = 16.sp,
                                     modifier = Modifier.align(Alignment.TopCenter).padding(top = 83.dp),
                                 )
                             }
@@ -111,12 +112,15 @@ internal fun ConversationScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Spacer(Modifier.height(if (active) 64.dp else 12.dp))
-                        if (active) {
+                        if (active && state.enrolling) {
+                            Text("静かな場所で一人で約20秒話してください。")
+                        } else if (active) {
                             ConversationCard(
                                 title = state.startedAt?.format(ConversationDate) ?: title,
                                 onClick = { showRecording = true },
                             )
                             state.result?.let { result ->
+                                if (result.realtime) LiveTranscript(result)
                                 result.warning?.let { warning ->
                                     Notice(warning.message(), urgent = false)
                                 }
@@ -126,6 +130,9 @@ internal fun ConversationScreen(
                             Text("過去の会話", fontSize = 19.sp, lineHeight = 23.sp)
                             Spacer(Modifier.height(7.dp))
                             if (error != null) Notice(error, urgent = true)
+                            if (state.enrolling && state.phase == Phase.Complete) {
+                                Notice("自分の声を登録しました", urgent = false)
+                            }
                             if (state.history.isEmpty()) {
                                 Text("会話の記録はまだありません。", style = MaterialTheme.typography.bodyMedium)
                             }
@@ -176,6 +183,19 @@ internal fun ConversationScreen(
                         if (demo) "マイクを使わず、会話サンプルを解析します。"
                         else "録音中の音声をサーバー経由で文字起こしサービスに送信します。",
                     )
+                    if (!demo) {
+                        Text(if (state.voiceRegistered) "自分の声を登録済み" else "自分の声は未登録")
+                        Text("静かな場所で、録音開始後に一人で約20秒話してください。")
+                        OutlinedButton(onClick = {
+                            showSettings = false
+                            start(true)
+                        }) {
+                            Text(if (state.voiceRegistered) "自分の声を再登録" else "自分の声を登録")
+                        }
+                        if (state.voiceRegistered) {
+                            TextButton(onClick = deleteVoiceProfile) { Text("登録を削除") }
+                        }
+                    }
                 }
             },
             confirmButton = { TextButton(onClick = { showSettings = false }) { Text("閉じる") } },
@@ -262,10 +282,34 @@ private fun RecordingScreen(state: SessionUiState, onBack: () -> Unit) {
         Text(phaseText, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         if (result != null) {
             Text("送信済み ${clock(result.receivedSeconds)}  ·  解析済み ${clock(result.analyzedSeconds)}")
+            if (result.realtime) LiveTranscript(result)
             ResultDetails(result)
         }
     }
 }
+
+@Composable
+private fun LiveTranscript(result: SessionResult) {
+    val partial = result.partialTranscript.isNotBlank()
+    val latest = result.transcript.lastOrNull()
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            when {
+                partial && result.partialIsSelf -> "文字起こし中（暫定） · 自分"
+                partial -> "文字起こし中（暫定）"
+                latest != null -> "直近の文字起こし · ${speakerName(latest.speaker)}"
+                else -> "文字起こし中"
+            },
+            style = MaterialTheme.typography.titleMedium,
+        )
+        Text(
+            if (partial) result.partialTranscript else latest?.text ?: "音声を認識するとここに表示されます。",
+            style = MaterialTheme.typography.bodyLarge,
+        )
+    }
+}
+
+private fun speakerName(id: Int) = if (id == 0) "自分" else "話者$id"
 
 @Composable
 private fun ResultDetails(result: SessionResult) {
@@ -288,7 +332,7 @@ private fun ResultDetails(result: SessionResult) {
         Text("文字起こし", style = MaterialTheme.typography.titleMedium)
         if (result.transcript.isEmpty()) Text("表示できる文字起こしはまだありません。")
         result.transcript.asReversed().forEach { line ->
-            Text("${clock(line.start)}  ·  話者${line.speaker}", style = MaterialTheme.typography.labelLarge)
+            Text("${clock(line.start)}  ·  ${speakerName(line.speaker)}", style = MaterialTheme.typography.labelLarge)
             Text(line.text, style = MaterialTheme.typography.bodyLarge)
         }
     }
@@ -316,7 +360,7 @@ private fun SpeakerCard(speaker: Speaker) {
     ) {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("話者${speaker.id}", style = MaterialTheme.typography.titleMedium)
+                Text(speakerName(speaker.id), style = MaterialTheme.typography.titleMedium)
                 Text(percent(speaker.share), style = MaterialTheme.typography.titleMedium)
             }
             LinearProgressIndicator(
@@ -332,7 +376,7 @@ private fun SpeakerCard(speaker: Speaker) {
 
 private fun percent(value: Double) = "${(value * 100).roundToInt()}%"
 
-internal fun BalanceWarning.message() = "発話の偏り  ·  話者${speaker}が${percent(share)}を占めています。"
+internal fun BalanceWarning.message() = "発話の偏り  ·  ${speakerName(speaker)}が${percent(share)}を占めています。"
 
 private fun clock(seconds: Double): String {
     val whole = seconds.toInt()
