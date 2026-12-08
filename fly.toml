@@ -1,0 +1,17 @@
+# Fly.io 設定（CommunicationAssistant backend）
+app = "communicationassistant"
+primary_region = "nrt"
+
+[env]
+  HOST = "0.0.0.0"   # server.mjs の既定が 127.0.0.1 のため、必ず 0.0.0.0 にする
+  PORT = "8080"      # internal_port と一致させる
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = false
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    path = "/health"
