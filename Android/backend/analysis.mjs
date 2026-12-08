@@ -6,8 +6,9 @@ const MIN_WARNING_SECONDS = 10;
 const WARNING_SHARE = 0.7;
 const TURN_GAP_SECONDS = 0.8;
 
-export function summarize(rawSegments, duration) {
+export function summarize(rawSegments, duration, selfLabel) {
     const labels = new Map();
+    let nextSpeaker = 1;
     const stats = new Map();
     const segments = [];
     let lastTurn;
@@ -22,7 +23,7 @@ export function summarize(rawSegments, duration) {
 
     for (const segment of ordered) {
         if (!labels.has(segment.speaker)) {
-            const speaker = labels.size + 1;
+            const speaker = segment.speaker === selfLabel ? 0 : nextSpeaker++;
             labels.set(segment.speaker, speaker);
             stats.set(speaker, { speaker, seconds: 0, turns: 0, lastEnd: 0 });
         }
