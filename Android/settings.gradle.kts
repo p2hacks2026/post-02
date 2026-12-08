@@ -24,3 +24,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "CommunicationAssistant"
 include(":app")
+include(":wear")
