@@ -1,0 +1,11 @@
+.git
+node_modules
+Android
+.idea
+.gradle
+.env
+.env.*
+*.md
+.gitignore
+Dockerfile
+.dockerignore

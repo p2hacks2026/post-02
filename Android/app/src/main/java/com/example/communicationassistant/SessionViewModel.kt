@@ -46,6 +46,7 @@ internal data class ConversationLog(val startedAt: LocalDateTime, val result: Se
 
 internal class SessionViewModel(application: Application) : AndroidViewModel(application) {
     private val notifications = FeedbackNotifications(application)
+    private val watch = WatchFeedbackPublisher(application)
     private val preferences = application.getSharedPreferences("connection", Context.MODE_PRIVATE)
     private val voiceProfiles = application.getSharedPreferences("voice_profiles", Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -56,6 +57,15 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
     )
     val state = mutableState.asStateFlow()
     private var stopping: AtomicBoolean? = null
+
+    init {
+        scope.launch {
+            state.collect { snapshot ->
+                val recording = snapshot.phase == Phase.Recording && !snapshot.enrolling
+                watch.publish(recording, snapshot.phase.busy, snapshot.result.takeIf { recording })
+            }
+        }
+    }
 
     private fun profileKey(server: String) = server.trim().trimEnd('/')
 

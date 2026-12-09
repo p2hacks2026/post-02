@@ -4,9 +4,10 @@
 
 ## デモを試す
 
-1. Node.js 24以降を使い、このフォルダでバックエンドを起動します。追加パッケージのインストールは不要です。
+1. Node.js 24以降を使い、このフォルダで依存パッケージをインストールしてバックエンドを起動します。
 
    ```powershell
+   npm ci --prefix ..
    node ../backend/server.mjs
    ```
 
@@ -18,6 +19,14 @@ USB接続の実機で試す場合は、USBデバッグを有効にしてPCで `a
 通知だけを確認するには、デバッグ版の「ダミー通知を送信」を押します。Android 13以降で許可を求められたら「許可」を選び、通知欄に「会話フィードバック」が表示されることを確認してください。サーバーの起動は不要です。
 
 プロジェクトを移動した後に `Could not set process working directory` が出る場合は、Android Studioの **File → Open** で `settings.gradle.kts` がある現在のフォルダを開き、Gradleの同期が完了してからビルドしてください。このPCでの現在のパスは `C:\Users\Tomisuke\Local\Activity\bikkuri\Android` です。
+
+## Wear OS で確認する
+
+1. Wear OS 時計を Android スマホとペアリングします。Android Studio で同じ署名の `app` と `wear` の debug APK を作り、`app` をスマホに、`wear` を時計にインストールします。
+2. 時計で「Communication Assistant Wear」を開き、「会話前」と表示されたらスマホアプリを前面に開いたまま、時計の「会話開始」を押します。スマホの現在のモードで会話を開始し、時計は「会話中」に切り替わります。マイクのアクセス許可が必要な場合は、スマホに表示される確認画面で許可します。発話が集計されると、時計の円環と中央に自分の発話割合が表示されます。自分を識別できない場合は、発話割合が最も高い話者を表示します。デモ開始から約12秒後に、時計の上部と下部に発話の偏りのフィードバックが表示されます。
+3. 時計の中央の「会話終了」を押すか、スマホの「会話中」から確認画面で「終了する」を選ぶと、時計は「会話前」に戻ります。スマホアプリに接続できない間は「スマホ未接続」と表示し、接続が戻ると現在の会話状態を表示します。
+
+スマホと時計は Wear OS Data Layer で発話割合とフィードバックを同期します。時計の旧テンプレートをインストールしている場合は、アプリ一覧から新しい「Communication Assistant Wear」を開いてください。新しい時計版は、データ連携のためスマホ版と同じアプリ ID を使います。
 
 ## マイクで試す
 
@@ -53,5 +62,5 @@ Androidアプリは、今後のサーバー連携に向けて、セッション�
 
 ```powershell
 node --test ../backend/server.test.mjs
-./gradlew.bat :app:assembleDebug :app:testDebugUnitTest
+./gradlew.bat :app:assembleDebug :app:testDebugUnitTest :wear:assembleDebug
 ```
