@@ -69,6 +69,7 @@ const SYSTEM_PROMPT = `あなたは、リアルタイムの会話を見守る、
 - 新しい発言に対して有効な指摘がない場合は、何も出力せず、空のitems配列を返す。
 - 過去の指摘と同じ内容や、単なる雑談、通常の会話の進行についてはコメントしない。
 - 指摘を出す必要があるか迷った場合は、無理にコメントせず、何も出力しない。
+- 検出が見つかり次第、1つの判定につき1行で出力する。複数の判定がある場合は複数行で出力する。該当するものが無ければ「なし」とだけ1行で出力する。
 `;
 
 
@@ -110,21 +111,39 @@ class TextChannel {
         // ステートレスなので破棄処理は不要。
     }
 
-    /** text を送り、Gemini のテキスト回答を返す。seed は会話の文脈として常に添える。 */
-    async ask(text, seed = []) {
+    /**
+     * text を送り、Gemini のテキスト回答を返す。seed は会話の文脈として常に添える。
+     * onItem が指定された場合、ストリーミングで「判定ごとの行」が確定し次第、逐次 onItem を呼ぶ。
+     */
+    async ask(text, seed = [], onItem) {
         const prompt = seed.length
             ? `（ここまでの会話）\n${seed.join('\n')}\n（ここから新しい発言）\n${text}`
             : text;
-        const response = await withTimeout(
-            this.ai.models.generateContent({
-                model: this.config.model,
-                contents: [{ role: 'user', parts: [{ text: prompt }] }],
-                config: { systemInstruction: SYSTEM_PROMPT },
-            }),
-            REQUEST_TIMEOUT_MS,
-            'Gemini API から返事がありませんでした',
-        );
-        return (response?.text ?? '').trim();
+        const stream = await this.ai.models.generateContentStream({
+            model: this.config.model,
+            contents: [{ role: 'user', parts: [{ text: prompt }] }],
+            config: { systemInstruction: SYSTEM_PROMPT },
+        });
+        let full = '';
+        let buffer = '';
+        const consume = (async () => {
+            for await (const chunk of stream) {
+                const delta = chunk?.text ?? '';
+                if (!delta) continue;
+                full += delta;
+                buffer += delta;
+                let nl;
+                while ((nl = buffer.indexOf('\n')) !== -1) {
+                    const line = buffer.slice(0, nl).trim();
+                    buffer = buffer.slice(nl + 1);
+                    if (line) onItem?.(line);
+                }
+            }
+        })();
+        await withTimeout(consume, REQUEST_TIMEOUT_MS, 'Gemini API から返事がありませんでした');
+        const rest = buffer.trim();
+        if (rest) onItem?.(rest);
+        return full.trim();
     }
 }
 
@@ -202,6 +221,11 @@ export class Relay {
     }
 
     async runWorker() {
+        const deliver = item => {
+            Promise.resolve()
+                .then(() => this.onAnswer(item))
+                .catch(error => console.error(`[回答処理エラー] ${error?.name ?? ''} ${error?.message ?? error}`.trim()));
+        };
         try {
             while (true) {
                 if (!this.pending.length || this.retryBlocked) {
@@ -214,12 +238,16 @@ export class Relay {
                 const lines = this.pending.splice(0);     // 待っている間にたまった発言は、まとめて送る
                 let attempt = 0;
                 let answer;
+                let delivered = false;
                 let failure;
                 let succeeded = false;
                 while (attempt < MAX_SEND_ATTEMPTS && !this.stopRequested) {
                     attempt++;
                     try {
-                        answer = await this.live.ask(lines.join('\n'), this.history.slice(-SEED_LINES));
+                        answer = await this.live.ask(lines.join('\n'), this.history.slice(-SEED_LINES), item => {
+                            delivered = true;
+                            deliver(item);
+                        });
                         succeeded = true;
                         break;
                     } catch (error) {
@@ -240,12 +268,10 @@ export class Relay {
                 }
 
                 this.history.push(...lines);
-                if (answer) {
-                    try {
-                        await this.onAnswer(answer);
-                    } catch (error) {
-                        console.error(`[回答処理エラー] ${error.name} ${error.message}`);
-                    }
+                // ストリーミングで判定ごとに deliver 済みなら重複送りしない。
+                // onItem を呼ばない実装（テストのモック等）に備え、全文を1件として後方互換で送る。
+                if (!delivered && answer) {
+                    deliver(answer);
                 }
             }
         } finally {
