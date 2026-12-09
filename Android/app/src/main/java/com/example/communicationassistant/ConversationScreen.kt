@@ -78,7 +78,11 @@ internal fun ConversationScreen(
                     }
                     ConversationButton(
                         title = title,
-                        hint = "タップで録音終了".takeIf { state.phase == Phase.Recording },
+                        hint = when {
+                            state.phase == Phase.Recording -> "タップで録音終了"
+                            !active && state.mode == CaptureMode.Microphone -> "録音音声をサーバーへ送信"
+                            else -> null
+                        },
                         onClick = { if (active) stop() else start(false) },
                         enabled = state.phase != Phase.Finishing,
                         color = if (active) PanelColor else Color(0xFFE6E6E6),
@@ -139,6 +143,9 @@ internal fun ConversationScreen(
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    if (state.server != DEPLOYED_SERVER_URL) {
+                        TextButton(onClick = { changeServer(DEPLOYED_SERVER_URL) }) { Text("既定の接続先に戻す") }
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         FilterChip(demo, { changeMode(CaptureMode.Demo) }, { Text("デモ") })
                         FilterChip(!demo, { changeMode(CaptureMode.Microphone) }, { Text("マイク") })
@@ -204,7 +211,8 @@ private fun HistoryDetailScreen(log: ConversationLog, onBack: () -> Unit) {
                     Text("要約", style = MaterialTheme.typography.titleMedium)
                     Text(log.result.summary ?: "要約はありません。")
                 }
-                ConversationFeedback(log.result, waiting = false)
+                ConversationFeedback(log.feedback, waiting = false)
+                ConversationTranscript(log.result, live = false)
             }
         }
     }
@@ -293,7 +301,8 @@ private fun RecordingScreen(state: SessionUiState, onStop: () -> Unit) {
                     Text(it.format(ConversationDate), fontSize = 19.sp, lineHeight = 23.sp)
                 }
                 SpeechBalance(state.result?.speakers.orEmpty())
-                ConversationFeedback(state.result, waiting = true)
+                ConversationFeedback(state.feedback, waiting = true)
+                state.result?.let { ConversationTranscript(it, live = true) }
             }
         }
     }
@@ -346,8 +355,7 @@ private fun SpeechBalance(speakers: List<Speaker>) {
 internal fun speakerName(id: Int) = if (id == 0) "自分" else "話者$id"
 
 @Composable
-private fun ConversationFeedback(result: SessionResult?, waiting: Boolean) {
-    val feedback = result?.feedback ?: listOfNotNull(result?.warning?.message())
+private fun ConversationFeedback(feedback: List<String>, waiting: Boolean) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("フィードバック", style = MaterialTheme.typography.titleMedium)
         if (feedback.isEmpty()) {
@@ -359,6 +367,27 @@ private fun ConversationFeedback(result: SessionResult?, waiting: Boolean) {
     }
 }
 
+
+@Composable
+private fun ConversationTranscript(result: SessionResult, live: Boolean) {
+    val segments = if (live) result.segments.takeLast(3) else result.segments
+    val partial = result.partialTranscript.takeIf { live }
+    if (segments.isEmpty() && partial == null) return
+
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("文字起こし", style = MaterialTheme.typography.titleMedium)
+        if (segments.isNotEmpty()) {
+            Text(
+                segments.joinToString("\n") { "${speakerName(it.speaker)}  ${it.text}" },
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+        partial?.let {
+            val label = if (result.partialIsSelf) "自分・認識中" else "認識中"
+            Text("$label  $it", style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+}
 
 @Composable
 private fun Notice(message: String, urgent: Boolean) {
