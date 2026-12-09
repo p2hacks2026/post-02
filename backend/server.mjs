@@ -111,8 +111,9 @@ export function createBackend({
                     session.analysis = summarize(words, session.bytes / BYTES_PER_SECOND, identifiers ? SELF_LABEL : undefined);
                 };
                 if (session.relay) {
+                    // 本人（Self）の会話のみを Gemini に送って分析する
                     for (const line of relayLines) {
-                        if (line.speaker === SELF_LABEL) continue;
+                        if (line.speaker !== SELF_LABEL) continue;
                         session.relay.onLine(line.speaker, line.text);
                     }
                 }
