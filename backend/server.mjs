@@ -37,7 +37,8 @@ export function getBackendMode({ speechmaticsKey, geminiKey, openAIKey }) {
 }
 
 function stopRelay(relay) {
-    relay?.stop().catch(error => {
+    if (!relay) return Promise.resolve();
+    return relay.stop().catch(error => {
         const message = error instanceof Error ? `${error.name} ${error.message}` : String(error);
         console.error(`[Gemini終了エラー] ${message}`);
     });
@@ -86,7 +87,11 @@ async function readVoiceProfile(request) {
     return identifiers;
 }
 
-export function createBackend({ analyzeAudio, streamAudio, relayEnabled = true } = {}) {
+export function createBackend({
+    analyzeAudio, streamAudio, relayEnabled = true,
+    relayFactory = options => new Relay(options),
+    geminiApiKey = process.env.AI_API_KEY?.trim(),
+} = {}) {
     const sessions = new Map();
     const microphoneAvailable = Boolean(analyzeAudio || streamAudio);
 
@@ -216,8 +221,8 @@ export function createBackend({ analyzeAudio, streamAudio, relayEnabled = true }
                 lastSeen: Date.now(), error: null, analysis: summarize([], 0), aiAnswer: '', relay: null,
             };
 
-            if (mode === 'microphone' && streamAudio && relayEnabled && process.env.AI_API_KEY?.trim()) {
-                session.relay = new Relay({
+            if (mode === 'microphone' && streamAudio && relayEnabled && geminiApiKey) {
+                session.relay = relayFactory({
                     onAnswer(answer) {
                         session.aiAnswer = answer == 'なし' ? '' : answer;
                     },
@@ -226,12 +231,28 @@ export function createBackend({ analyzeAudio, streamAudio, relayEnabled = true }
                 try {
                     await session.relay.start();
                 } catch (error) {
+                    await stopRelay(session.relay);
                     session.relay = null;
                     throw new RequestError(503, `Gemini Live APIに接続できませんでした。(${error.message})`);
                 }
+                if (request.aborted || response.destroyed) {
+                    await stopRelay(session.relay);
+                    return;
+                }
             }
 
-            if (mode !== 'demo' && streamAudio) session.stream = startRealtime(session, identifiers);
+            try {
+                if (mode !== 'demo' && streamAudio) session.stream = startRealtime(session, identifiers);
+            } catch (error) {
+                session.stream?.close();
+                await stopRelay(session.relay);
+                throw error;
+            }
+            if (request.aborted || response.destroyed) {
+                session.stream?.close();
+                await stopRelay(session.relay);
+                return;
+            }
             sessions.set(session.id, session);
             return reply(response, 201, readState(session));
         }
@@ -253,6 +274,7 @@ export function createBackend({ analyzeAudio, streamAudio, relayEnabled = true }
                     session.stream.finish();
                 } else {
                     session.stream?.close();
+                    await stopRelay(session.relay);
                     scheduleAnalysis(session);
                 }
             }

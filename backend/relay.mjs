@@ -6,19 +6,42 @@ import { GoogleGenAI, Modality } from '@google/genai';
 
 // ========== 設定 ==========
 const LIVE_TIMEOUT_MS = 15_000;      // 返事を待つ最長時間
+const LIVE_CONNECT_TIMEOUT_MS = 4_000;
 const LIVE_REFRESH_MS = 780_000;     // 接続は約15分で切れるため、13分で張り直す
 const SEED_LINES = 100;              // 張り直すとき、Live に入れ直す過去の発言数（適当に100にしている）
 const POST_TIMEOUT_MS = 10_000;
 const RETRY_DELAY_MS = 1_000;        // 再試行まで1秒待つ
 const MAX_RETRY_DELAY_MS = 30_000;
-const STOP_TIMEOUT_MS = LIVE_TIMEOUT_MS + 5_000;
+const MAX_SEND_ATTEMPTS = 3;
 
-function delay(ms) {
-    return new Promise(resolve => setTimeout(resolve, ms));
+function delay(ms, signal) {
+    return new Promise(resolve => {
+        if (signal.aborted) {
+            resolve();
+            return;
+        }
+        const timer = setTimeout(finish, ms);
+        function finish() {
+            clearTimeout(timer);
+            signal.removeEventListener('abort', finish);
+            resolve();
+        }
+        signal.addEventListener('abort', finish, { once: true });
+    });
 }
 
 function retryDelay(attempt) {
     return Math.min(RETRY_DELAY_MS * 2 ** (attempt - 1), MAX_RETRY_DELAY_MS);
+}
+
+function isRetryableError(error) {
+    const status = Number(error?.status ?? error?.response?.status);
+    if (!Number.isInteger(status) || status < 400 || status > 599) return true;
+    return status === 408 || status === 429 || status >= 500;
+}
+
+function errorMessage(error) {
+    return error instanceof Error ? `${error.name} ${error.message}` : String(error);
 }
 
 // Gemini への指示(とても適当)
@@ -64,7 +87,7 @@ class LiveChannel {
             apiKey: this.config.apiKey,
             httpOptions: { apiVersion: this.config.apiVersion },
         });
-        const session = await ai.live.connect({
+        const connecting = ai.live.connect({
             model: this.config.model,
             config: {
                 responseModalities: [Modality.AUDIO],
@@ -77,6 +100,16 @@ class LiveChannel {
                 onclose: event => this.fail(token, new Error(`Live 接続が閉じました (${event?.code ?? '?'} ${event?.reason ?? ''})`.trim())),
             },
         });
+        let session;
+        try {
+            session = await withTimeout(connecting, LIVE_CONNECT_TIMEOUT_MS, 'Live APIへの接続がタイムアウトしました');
+        } catch (error) {
+            if (this.token === token) this.token = null;
+            connecting.then(lateSession => {
+                try { lateSession.close(); } catch { /* 遅れて確立した接続を閉じる */ }
+            }, () => {});
+            throw error;
+        }
         if (this.token !== token) {   // 接続中に close() された
             session.close();
             return;
@@ -87,6 +120,9 @@ class LiveChannel {
 
     close() {
         this.token = null;
+        const waiter = this.waiter;
+        this.waiter = null;
+        waiter?.reject(new Error('Live 接続が閉じられました。'));
         const session = this.session;
         this.session = null;
         if (session) {
@@ -156,17 +192,16 @@ async function sendToApi(answer, outputUrl) {
     const now = new Date().toLocaleTimeString('ja-JP', { hour12: false });
     console.log(`\n   ★ ${now} Gemini: ${answer}`);
     if (answer === 'なし' || !outputUrl) return;
-    try {
-        const response = await fetch(outputUrl, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json; charset=utf-8' },
-            body: JSON.stringify({ answer, time: now }),
-            signal: AbortSignal.timeout(POST_TIMEOUT_MS),
-        });
-        console.log(`   [送信] → ${response.status}`);
-    } catch (error) {
-        console.log(`   [送信エラー] ${error.name} ${error.message}`);
+    const response = await fetch(outputUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        body: JSON.stringify({ answer, time: now }),
+        signal: AbortSignal.timeout(POST_TIMEOUT_MS),
+    });
+    if (!response.ok) {
+        throw new Error(`送り先APIへの送信に失敗しました (HTTP ${response.status})`);
     }
+    console.log(`   [送信] → ${response.status}`);
 }
 
 // ========== 本体 ==========
@@ -196,21 +231,25 @@ export class Relay {
         this.stopped = false;
         this.stopRequested = false;
         this.accepting = true;
+        this.retryBlocked = false;
+        this.retryAbortController = new AbortController();
         this.worker = this.runWorker();
         console.log(`Live API 接続OK: ${this.config.model}`);
     }
 
     /** 送った発言への回答が出そろうのを待ってから、接続を閉じる。 */
     async stop() {
-        if (this.stopped) return;
+        if (this.stopped) {
+            if (this.pending.length) throw new Error(`${this.pending.length}件の発話が未送信です。`);
+            return;
+        }
         this.accepting = false;
         this.stopRequested = true;
+        this.retryAbortController.abort();
         this.wake?.();
-        await withTimeout(
-            this.worker,
-            STOP_TIMEOUT_MS,
-            'Geminiへの送信が完了していません。キューを保持して再試行を続けます。',
-        );
+        this.live.close();
+        await this.worker;
+        if (this.pending.length) throw new Error(`${this.pending.length}件の発話が未送信です。`);
     }
 
     /** 確定した文字起こしを受け取るたびに呼ぶ。 */
@@ -224,7 +263,7 @@ export class Relay {
     async runWorker() {
         try {
             while (true) {
-                if (!this.pending.length) {
+                if (!this.pending.length || this.retryBlocked) {
                     if (this.stopRequested) break;
                     await new Promise(resolve => { this.wake = resolve; });
                     this.wake = null;
@@ -234,18 +273,29 @@ export class Relay {
                 const lines = this.pending.splice(0);     // 待っている間にたまった発言は、まとめて送る
                 let attempt = 0;
                 let answer;
-                while (true) {
+                let failure;
+                let succeeded = false;
+                while (attempt < MAX_SEND_ATTEMPTS && !this.stopRequested) {
                     attempt++;
                     try {
                         answer = await this.live.ask(lines.join('\n'), this.history.slice(-SEED_LINES));
+                        succeeded = true;
                         break;
                     } catch (error) {
+                        failure = error;
+                        if (this.stopRequested || !isRetryableError(error) || attempt >= MAX_SEND_ATTEMPTS) break;
                         const waitMs = retryDelay(attempt);
-                        const message = error instanceof Error ? `${error.name} ${error.message}` : String(error);
-                        // タイムアウト時はGemini側で処理済みの可能性があり、再送は重複することがある。
-                        console.error(`[Gemini送信失敗] ${message}。${waitMs}ms後に${attempt}回目の再試行をします。`);
-                        await delay(waitMs);
+                        console.error(`[Gemini送信失敗] ${errorMessage(error)}。${waitMs}ms後に再試行します (${attempt + 1}/${MAX_SEND_ATTEMPTS})。`);
+                        await delay(waitMs, this.retryAbortController.signal);
                     }
+                }
+
+                if (!succeeded) {
+                    this.pending.unshift(...lines);
+                    if (this.stopRequested) break;
+                    this.retryBlocked = true;
+                    console.error(`[Gemini送信保留] ${lines.length}件の発話を保持しました。${errorMessage(failure)}`);
+                    continue;
                 }
 
                 this.history.push(...lines);
@@ -259,6 +309,7 @@ export class Relay {
             }
         } finally {
             this.stopped = true;
+            this.accepting = false;
             this.live.close();
         }
     }
@@ -273,19 +324,24 @@ async function main() {
     await relay.start();
     console.log('話者名: 文字 の形で入力してください（話者名を省くと S1）。/quit で終了\n');
     const input = createInterface({ input: process.stdin });
-    for await (const line of input) {
-        const cmd = line.trim();
-        if (cmd === '/quit') break;
-        const m = /^([^:：]{1,10})[:：]\s*(.+)$/.exec(cmd);
-        const [speaker, text] = m ? [m[1], m[2]] : ['S1', cmd];
-        relay.onLine(speaker, text);
+    const onSigint = () => input.close();
+    process.once('SIGINT', onSigint);
+    try {
+        for await (const line of input) {
+            const cmd = line.trim();
+            if (cmd === '/quit') break;
+            const m = /^([^:：]{1,10})[:：]\s*(.+)$/.exec(cmd);
+            const [speaker, text] = m ? [m[1], m[2]] : ['S1', cmd];
+            relay.onLine(speaker, text);
+        }
+    } finally {
+        process.off('SIGINT', onSigint);
+        input.close();
     }
-    input.close();
     await relay.stop();
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-    process.on('SIGINT', () => { console.log('\n終了しました'); process.exit(0); });
     main().catch(error => {
         console.error(error.message);
         process.exitCode = 1;

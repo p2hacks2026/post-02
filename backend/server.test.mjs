@@ -9,7 +9,6 @@ import { openSpeechmatics } from './speechmatics.mjs';
 
 test('retries a failed Gemini send and drains the queued utterance before stopping', async t => {
     let calls = 0;
-    let completeRetry;
     const answers = [];
     const errorLogs = [];
     t.mock.method(console, 'log', () => {});
@@ -20,7 +19,7 @@ test('retries a failed Gemini send and drains the queued utterance before stoppi
             calls++;
             assert.equal(text, 'S1: こんにちは');
             if (calls === 1) throw new Error('temporary failure');
-            return new Promise(resolve => { completeRetry = resolve; });
+            return '回答';
         },
         close() {},
     };
@@ -35,15 +34,57 @@ test('retries a failed Gemini send and drains the queued utterance before stoppi
     for (let attempt = 0; calls < 2 && attempt < 150; attempt++) await pause(10);
     assert.equal(calls, 2, 'the failed utterance should be retried');
     assert.match(errorLogs[0], /Gemini送信失敗.*temporary failure.*再試行/);
-
-    let stopped = false;
-    const stopping = relay.stop().then(() => { stopped = true; });
-    await pause(20);
-    assert.equal(stopped, false, 'stop should wait for the in-flight retry');
-
-    completeRetry('回答');
-    await stopping;
+    for (let attempt = 0; answers.length === 0 && attempt < 150; attempt++) await pause(10);
+    await relay.stop();
     assert.deepEqual(answers, ['回答']);
+});
+
+test('does not retry a permanent Gemini error forever and reports the retained utterance on stop', async t => {
+    let calls = 0;
+    let closed = false;
+    const errorLogs = [];
+    t.mock.method(console, 'log', () => {});
+    t.mock.method(console, 'error', (...args) => errorLogs.push(args.join(' ')));
+    const liveChannel = {
+        async connect() {},
+        async ask() {
+            calls++;
+            throw Object.assign(new Error('invalid model'), { status: 403 });
+        },
+        close() { closed = true; },
+    };
+    const relay = new Relay({ apiKey: 'test-key', liveChannel });
+
+    await relay.start();
+    relay.onLine('S1', 'こんにちは');
+    for (let attempt = 0; errorLogs.length === 0 && attempt < 150; attempt++) await pause(10);
+    assert.equal(calls, 1);
+    assert.match(errorLogs[0], /Gemini送信保留.*invalid model/);
+    await assert.rejects(relay.stop(), /1件の発話が未送信です/);
+    assert.equal(closed, true);
+    assert.equal(calls, 1);
+});
+
+test('treats a non-success OUTPUT_URL response as a failed delivery', async t => {
+    const errorLogs = [];
+    const successLogs = [];
+    t.mock.method(globalThis, 'fetch', async () => ({ ok: false, status: 503 }));
+    t.mock.method(console, 'log', (...args) => successLogs.push(args.join(' ')));
+    t.mock.method(console, 'error', (...args) => errorLogs.push(args.join(' ')));
+    const liveChannel = {
+        async connect() {},
+        async ask() { return '回答'; },
+        close() {},
+    };
+    const relay = new Relay({ apiKey: 'test-key', outputUrl: 'http://output.invalid', liveChannel });
+
+    await relay.start();
+    relay.onLine('S1', 'こんにちは');
+    for (let attempt = 0; errorLogs.length === 0 && attempt < 150; attempt++) await pause(10);
+    await relay.stop();
+
+    assert.match(errorLogs[0], /HTTP 503/);
+    assert.equal(successLogs.some(message => message.includes('[送信] → 503')), false);
 });
 
 test('describes Gemini as active only when both realtime API keys are configured', () => {
@@ -56,6 +97,62 @@ test('describes Gemini as active only when both realtime API keys are configured
     assert.equal(getBackendMode({
         speechmaticsKey: undefined, geminiKey: 'gemini-key', openAIKey: undefined,
     }), 'デモのみ');
+});
+
+test('stops the Gemini relay when a microphone session finishes without audio', async t => {
+    let stopCalls = 0;
+    const request = await startServer(t, {
+        relayEnabled: true,
+        geminiApiKey: 'test-key',
+        relayFactory: () => ({
+            async start() {},
+            async stop() { stopCalls++; },
+            onLine() {},
+        }),
+        streamAudio: () => ({ send() {}, close() {}, finish() {} }),
+    });
+    const { data: session } = await request('POST', '/sessions?mode=microphone');
+
+    const finished = await request('POST', `/sessions/${session.id}/finish`);
+    assert.equal(finished.data.status, 'complete');
+    assert.equal(stopCalls, 1);
+});
+
+test('does not create a session when the client disconnects during Gemini startup', async t => {
+    let resolveStart;
+    let signalStarted;
+    let stopCalls = 0;
+    let streamCalls = 0;
+    const started = new Promise(resolve => { signalStarted = resolve; });
+    const request = await startServer(t, {
+        relayEnabled: true,
+        geminiApiKey: 'test-key',
+        relayFactory: () => ({
+            start() {
+                signalStarted();
+                return new Promise(resolve => { resolveStart = resolve; });
+            },
+            async stop() { stopCalls++; },
+        }),
+        streamAudio: () => {
+            streamCalls++;
+            return { close() {} };
+        },
+    });
+    const controller = new AbortController();
+    const response = fetch(`${request.root}/sessions?mode=microphone`, {
+        method: 'POST',
+        signal: controller.signal,
+    });
+    await started;
+    controller.abort();
+    await assert.rejects(response);
+    await pause(50);
+    resolveStart();
+    await pause(50);
+
+    assert.equal(stopCalls, 1);
+    assert.equal(streamCalls, 0);
 });
 
 test('streams partial and final Japanese transcripts to Android before recording stops', async t => {
@@ -162,11 +259,13 @@ async function startServer(t, options) {
     await once(server, 'listening');
     t.after(() => new Promise(resolve => server.close(resolve)));
     const root = `http://127.0.0.1:${server.address().port}`;
-    return async (method, path, body, contentType = 'application/octet-stream') => {
+    const request = async (method, path, body, contentType = 'application/octet-stream') => {
         const headers = body && { 'Content-Type': contentType };
         const response = await fetch(root + path, { method, headers, body });
         return { code: response.status, data: await response.json() };
     };
+    request.root = root;
+    return request;
 }
 
 test('enrolls a single voice and marks only its matched transcript and stats as self', async t => {
