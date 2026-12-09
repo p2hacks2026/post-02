@@ -6,9 +6,9 @@
 
 1. Android Studioでこのフォルダを開き、Android SDK 36.1とJDK 21で `app` の `debug` ビルドを実行します。コマンドラインなら `./gradlew.bat :app:assembleDebug` で `app/build/outputs/apk/debug/app-debug.apk` を作成できます。対応端末はAndroid 8.0以降です。
 2. アプリの開始ボタンを押し、マイクの使用を許可します。音声は固定の[サーバー](https://communicationassistant.fly.dev)に送られ、認識途中と確定済みの文字起こしが会話画面に表示されます。通知も受け取る場合は、Android 13以降で通知を許可します。
-3. 停止ボタンを押すと、画面下部に終了確認が開きます。「続ける」で録音に戻ります。「終了する」を選ぶと録音が止まり、集計後に振り返り画面で要約と通知を確認できます。
+3. 停止ボタンを押すと、画面下部に終了確認が開きます。「続ける」で録音に戻ります。「終了する」を選ぶと録音が止まり、集計後に振り返り画面で要約・通知・確定済みの文字起こしを確認できます。
 
-プロジェクトを移動した後に `Could not set process working directory` が出る場合は、Android Studioの **File → Open** で `settings.gradle.kts` がある現在のフォルダを開き、Gradleの同期が完了してからビルドしてください。このPCでの現在のパスは `C:\Users\Tomisuke\Local\Activity\bikkuri\Android` です。
+プロジェクトを移動した後に `Could not set process working directory` が出る場合は、Android Studioの **File → Open** で `settings.gradle.kts` がある現在のフォルダを開き、Gradleの同期が完了してからビルドしてください。
 
 ## Wear OS で確認する
 

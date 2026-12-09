@@ -4,8 +4,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
     BYTES_PER_SECOND, MAX_SECONDS, demoSegments, summarize, transcribe,
 } from './analysis.mjs';
-import { openSpeechmatics, SELF_LABEL } from './speechmatics.mjs';
-import { Relay } from './relay.mjs';
+import { openSpeechmatics, probeSpeechmatics, SELF_LABEL } from './speechmatics.mjs';
+import { Relay, probeGemini } from './relay.mjs';
 
 const MAX_BYTES = MAX_SECONDS * BYTES_PER_SECOND;
 const MAX_SESSIONS = 8;
@@ -17,6 +17,21 @@ class RequestError extends Error {
         super(message);
         this.status = status;
     }
+}
+
+export function getBackendMode({ speechmaticsKey, geminiKey, openAIKey }) {
+    if (speechmaticsKey) {
+        return geminiKey ? 'Speechmatics Realtime / Gemini Live' : 'Speechmatics Realtime (Gemini無効)';
+    }
+    return openAIKey ? 'OpenAI / デモ' : 'デモのみ';
+}
+
+function stopRelay(relay) {
+    if (!relay) return Promise.resolve();
+    return relay.stop().catch(error => {
+        const message = error instanceof Error ? `${error.name} ${error.message}` : String(error);
+        console.error(`[Gemini終了エラー] ${message}`);
+    });
 }
 
 function readState(session) {
@@ -62,7 +77,11 @@ async function readVoiceProfile(request) {
     return identifiers;
 }
 
-export function createBackend({ analyzeAudio, streamAudio, relayEnabled = true } = {}) {
+export function createBackend({
+    analyzeAudio, streamAudio, relayEnabled = true,
+    relayFactory = options => new Relay(options),
+    geminiApiKey = process.env.AI_API_KEY?.trim(),
+} = {}) {
     const sessions = new Map();
     const microphoneAvailable = Boolean(analyzeAudio || streamAudio);
 
@@ -71,7 +90,7 @@ export function createBackend({ analyzeAudio, streamAudio, relayEnabled = true }
         for (const [id, session] of sessions) {
             if (!session.running && session.lastSeen <= cutoff) {
                 session.stream?.close();
-                session.relay?.stop().catch(() => { });
+                stopRelay(session.relay);
                 sessions.delete(id);
             }
         }
@@ -84,7 +103,7 @@ export function createBackend({ analyzeAudio, streamAudio, relayEnabled = true }
                 session.partialTranscript = text;
                 session.partialIsSelf = Boolean(identifiers && speaker === SELF_LABEL);
             },
-            final(segments, end) {
+            final(segments, end, relayLines) {
                 session.partialTranscript = '';
                 session.partialIsSelf = false;
                 if (session.mode !== 'enroll') {
@@ -92,9 +111,9 @@ export function createBackend({ analyzeAudio, streamAudio, relayEnabled = true }
                     session.analysis = summarize(words, session.bytes / BYTES_PER_SECOND, identifiers ? SELF_LABEL : undefined);
                 };
                 if (session.relay) {
-                    for (const segment of segments) {
-                        if (segment.speaker === SELF_LABEL) continue;
-                        session.relay.onLine(segment.speaker, segment.text);
+                    // 本人と他者、すべての確定発言を Gemini に送って分析する
+                    for (const line of relayLines) {
+                        session.relay.onLine(line.speaker === SELF_LABEL ? '本人' : line.speaker, line.text);
                     }
                 }
                 if (Number.isFinite(end)) {
@@ -124,7 +143,7 @@ export function createBackend({ analyzeAudio, streamAudio, relayEnabled = true }
                 session.partialIsSelf = false;
                 session.error = message;
                 session.status = 'failed';
-                session.relay?.stop().catch(() => { });
+                stopRelay(session.relay);
             },
         }, { enroll: session.mode === 'enroll', identifiers });
     }
@@ -170,11 +189,32 @@ export function createBackend({ analyzeAudio, streamAudio, relayEnabled = true }
         });
     }
 
+    async function runCheck(check) {
+        if (typeof check !== 'function') return { configured: false, ok: false, error: 'チェックが未設定です' };
+        try {
+            return await check();
+        } catch (error) {
+            return { configured: true, ok: false, error: error?.message ?? String(error) };
+        }
+    }
+
     async function route(request, response) {
         const { pathname, searchParams } = new URL(request.url, 'http://localhost');
         const method = request.method;
         if (method === 'GET' && pathname === '/health') {
             return reply(response, 200, { microphoneAvailable, maxSeconds: MAX_SECONDS });
+        }
+        if (method === 'GET' && pathname === '/healthz') {
+            const [speechmatics, gemini] = await Promise.all([
+                runCheck(checks.checkSpeechmatics),
+                runCheck(checks.checkGemini),
+            ]);
+            return reply(response, 200, {
+                server: 'ok',
+                speechmatics,
+                gemini,
+                checkedAt: new Date().toISOString(),
+            });
         }
         if (method === 'POST' && pathname === '/sessions') {
             const mode = searchParams.get('mode');
@@ -189,7 +229,7 @@ export function createBackend({ analyzeAudio, streamAudio, relayEnabled = true }
                 const removable = [...sessions.values()].find(session => ['complete', 'failed'].includes(session.status));
                 if (removable) {
                     removable.stream?.close();
-                    removable.relay?.stop().catch(() => { });
+                    stopRelay(removable.relay);
                     sessions.delete(removable.id);
                 }
             }
@@ -200,8 +240,8 @@ export function createBackend({ analyzeAudio, streamAudio, relayEnabled = true }
                 lastSeen: Date.now(), error: null, analysis: summarize([], 0), aiAnswer: '', relay: null,
             };
 
-            if (mode === 'microphone' && streamAudio && relayEnabled && process.env.AI_API_KEY?.trim()) {
-                session.relay = new Relay({
+            if (mode === 'microphone' && streamAudio && relayEnabled && geminiApiKey) {
+                session.relay = relayFactory({
                     onAnswer(answer) {
                         session.aiAnswer = answer == 'なし' ? '' : answer;
                     },
@@ -210,12 +250,28 @@ export function createBackend({ analyzeAudio, streamAudio, relayEnabled = true }
                 try {
                     await session.relay.start();
                 } catch (error) {
+                    await stopRelay(session.relay);
                     session.relay = null;
                     throw new RequestError(503, `Gemini Live APIに接続できませんでした。(${error.message})`);
                 }
+                if (request.aborted || response.destroyed) {
+                    await stopRelay(session.relay);
+                    return;
+                }
             }
 
-            if (mode !== 'demo' && streamAudio) session.stream = startRealtime(session, identifiers);
+            try {
+                if (mode !== 'demo' && streamAudio) session.stream = startRealtime(session, identifiers);
+            } catch (error) {
+                session.stream?.close();
+                await stopRelay(session.relay);
+                throw error;
+            }
+            if (request.aborted || response.destroyed) {
+                session.stream?.close();
+                await stopRelay(session.relay);
+                return;
+            }
             sessions.set(session.id, session);
             return reply(response, 201, readState(session));
         }
@@ -237,6 +293,7 @@ export function createBackend({ analyzeAudio, streamAudio, relayEnabled = true }
                     session.stream.finish();
                 } else {
                     session.stream?.close();
+                    await stopRelay(session.relay);
                     scheduleAnalysis(session);
                 }
             }
@@ -289,7 +346,7 @@ export function createBackend({ analyzeAudio, streamAudio, relayEnabled = true }
         clearInterval(cleanup);
         for (const session of sessions.values()) {
             session.stream?.close();
-            session.relay?.stop().catch(() => { });
+            stopRelay(session.relay);
         }
     });
     return server;
@@ -305,13 +362,18 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
 
     const apiKey = process.env.OPENAI_API_KEY?.trim();
     const speechmaticsKey = process.env.SPEECHMATICS_API_KEY?.trim();
+    const geminiKey = process.env.AI_API_KEY?.trim();
     const host = process.env.HOST || '127.0.0.1';
     const port = Number(process.env.PORT || 8765);
     const analyzeAudio = apiKey ? pcm => transcribe(pcm, apiKey) : undefined;
     const streamAudio = speechmaticsKey
         ? (callbacks, options) => openSpeechmatics(speechmaticsKey, callbacks, WebSocket, options) : undefined;
-    const mode = speechmaticsKey ? 'Speechmatics Realtime / Gemini Live' : apiKey ? 'OpenAI / デモ' : 'デモのみ';
-    createBackend({ analyzeAudio, streamAudio }).listen(port, host, () => {
+    const mode = getBackendMode({ speechmaticsKey, geminiKey, openAIKey: apiKey });
+    const checks = {
+        checkSpeechmatics: () => probeSpeechmatics(speechmaticsKey, WebSocket),
+        checkGemini: () => probeGemini(),
+    };
+    createBackend({ analyzeAudio, streamAudio, checks }).listen(port, host, () => {
         console.log(`CommunicationAssistant: http://${host}:${port} (${mode})`);
     });
 }

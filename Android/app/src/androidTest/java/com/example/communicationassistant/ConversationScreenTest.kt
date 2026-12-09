@@ -106,6 +106,7 @@ class ConversationScreenTest {
             speakers = emptyList(),
             summary = "テスト会話の要約",
             feedback = emptyList(),
+            segments = listOf(TranscriptSegment(1, "保存された発話")),
             warning = null,
             error = null,
             realtime = true,
@@ -143,6 +144,7 @@ class ConversationScreenTest {
         compose.onNodeWithText("過去の会話").assertIsDisplayed()
         compose.onNodeWithText("2026 / 12 / 09  12:00").performClick()
         compose.onNodeWithText("通知一覧（全2件）").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("話者1：保存された発話").performScrollTo().assertIsDisplayed()
     }
 
     @Test
@@ -198,5 +200,41 @@ class ConversationScreenTest {
             )
         }
         compose.onNodeWithText("終了後の要約").assertIsDisplayed()
+    }
+
+    @Test
+    fun showsServerAnswerAlongsideBalanceWarningAndTranscript() {
+        val result = SessionResult(
+            id = "session",
+            status = "recording",
+            receivedSeconds = 12.0,
+            analyzedSeconds = 11.0,
+            speakers = emptyList(),
+            summary = null,
+            feedback = null,
+            aiAnswer = "相手の意見を尊重しましょう。",
+            segments = listOf(TranscriptSegment(1, "確定した発話")),
+            partialTranscript = "途中の発話",
+            partialIsSelf = true,
+            warning = BalanceWarning(0, 0.8),
+            error = null,
+            realtime = true,
+            voiceProfile = null,
+        )
+        compose.setContent {
+            ConversationScreen(
+                state = SessionUiState(phase = Phase.Recording)
+                    .withResult(result)
+                    .withResult(result.copy(aiAnswer = null)),
+                start = {},
+                stop = {},
+                deleteVoiceProfile = {},
+            )
+        }
+
+        compose.onNodeWithText("相手の意見を尊重しましょう。").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("発話の偏り", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("話者1：確定した発話", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("自分：途中の発話", substring = true).performScrollTo().assertIsDisplayed()
     }
 }

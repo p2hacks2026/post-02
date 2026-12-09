@@ -216,6 +216,7 @@ private fun HistoryDetailScreen(
                     Text(result.summary ?: "要約はありません。", style = MaterialTheme.typography.bodyLarge, fontFamily = LabelFont)
                 }
                 ConversationFeedback(feedback, waiting = false)
+                TranscriptPanel(result, live = false)
             }
         }
     }
@@ -464,15 +465,17 @@ private fun SpeechBalance(
 }
 
 @Composable
-private fun TranscriptPanel(result: SessionResult?) {
-    val transcript = remember(result?.segments, result?.partialTranscript, result?.partialIsSelf) {
+private fun TranscriptPanel(result: SessionResult?, live: Boolean = true) {
+    val partial = result?.partialTranscript?.takeIf { live }
+    val transcript = remember(result?.segments, partial, result?.partialIsSelf) {
         buildList {
             result?.segments?.forEach { segment -> add("${speakerName(segment.speaker)}：${segment.text}") }
-            result?.partialTranscript?.let { partial ->
-                add(if (result.partialIsSelf) "自分：$partial" else partial)
+            partial?.let {
+                add(if (result?.partialIsSelf == true) "自分：$it" else it)
             }
         }.joinToString("\n")
     }
+    if (!live && transcript.isEmpty()) return
 
     Column(Modifier.fillMaxWidth()) {
         Text(
@@ -482,6 +485,16 @@ private fun TranscriptPanel(result: SessionResult?) {
             fontSize = 16.sp,
             lineHeight = 19.sp,
         )
+        if (!live) {
+            Text(
+                transcript,
+                Modifier.padding(start = 8.dp, end = 8.dp, top = 6.dp),
+                fontFamily = LabelFont,
+                fontSize = 16.sp,
+                lineHeight = 22.sp,
+            )
+            return@Column
+        }
         Surface(
             modifier = Modifier.fillMaxWidth().height(129.dp).testTag("liveTranscript"),
             shape = PanelShape,

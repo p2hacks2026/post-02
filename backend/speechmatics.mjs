@@ -15,6 +15,9 @@ function speakerSegments(transcript, sentence) {
     }
 
     const segments = [];
+    const relayLines = [];
+    let relayLine;
+    let pendingPunctuation = '';
     for (const result of transcript.results) {
         const alternative = result?.alternatives?.[0];
         const content = alternative?.content;
@@ -22,7 +25,15 @@ function speakerSegments(transcript, sentence) {
 
         if (result.type === 'punctuation') {
             if (sentence.line && result.attaches_to !== 'next') sentence.line.text += content;
-            if (result.is_eos ?? /[。！？.!?]$/.test(content)) sentence.line = undefined;
+            if (result.attaches_to === 'next') {
+                pendingPunctuation += content;
+            } else if (relayLine) {
+                relayLine.text += content;
+            }
+            if (result.is_eos ?? /[。！？.!?]$/.test(content)) {
+                sentence.line = undefined;
+                relayLine = undefined;
+            }
             continue;
         }
 
@@ -31,12 +42,22 @@ function speakerSegments(transcript, sentence) {
         const speaker = alternative.speaker || 'UU';
         const word = { speaker, start, end, text: '' };
         segments.push(word);
+
+        const relayText = appendText(pendingPunctuation, content);
+        pendingPunctuation = '';
+        if (relayLine?.speaker !== speaker) {
+            relayLine = { speaker, text: relayText };
+            relayLines.push(relayLine);
+        } else {
+            relayLine.text = appendText(relayLine.text, relayText);
+        }
+
         // The leading word holds the display text across final messages.
         // Each word retains its own timestamps for the speaking statistics.
         if (sentence.line?.speaker !== speaker) sentence.line = word;
         sentence.line.text = appendText(sentence.line.text, content);
     }
-    return segments;
+    return { segments, relayLines };
 }
 
 export function openSpeechmatics(apiKey, callbacks, Socket = WebSocket, { enroll, identifiers } = {}) {
@@ -134,9 +155,11 @@ export function openSpeechmatics(apiKey, callbacks, Socket = WebSocket, { enroll
                     speakers.every(label => label === speaker) ? speaker : undefined);
                     break;
                 }
-                case 'AddTranscript':
-                    callbacks.final(speakerSegments(result, sentence), result.metadata?.end_time);
+                case 'AddTranscript': {
+                    const { segments, relayLines } = speakerSegments(result, sentence);
+                    callbacks.final(segments, result.metadata?.end_time, relayLines);
                     break;
+                }
                 case 'SpeakersResult':
                     if (!enroll || !finishing) break;
                     enrolledIdentifiers = result.speakers?.length === 1
@@ -191,4 +214,45 @@ export function openSpeechmatics(apiKey, callbacks, Socket = WebSocket, { enroll
         },
         close,
     };
+}
+export function probeSpeechmatics(apiKey, Socket = WebSocket, timeoutMs = 8_000) {
+    if (!apiKey) return Promise.resolve({ configured: false, ok: false, error: 'SPEECHMATICS_API_KEY が未設定' });
+    return new Promise(resolve => {
+        let done = false;
+        let timer;
+        let socket;
+        const finish = result => {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            try { socket?.close(); } catch { /* 無視 */ }
+            resolve(result);
+        };
+        try {
+            socket = new Socket(REALTIME_URL, { headers: { Authorization: `Bearer ${apiKey}` } });
+        } catch (error) {
+            resolve({ configured: true, ok: false, error: `WebSocket を作成できません: ${error.message}` });
+            return;
+        }
+        timer = setTimeout(() => finish({ configured: true, ok: false, error: 'Speechmatics 応答タイムアウト（8秒）' }), timeoutMs);
+        socket.addEventListener('open', () => {
+            socket.send(JSON.stringify({
+                message: 'StartRecognition',
+                audio_format: { type: 'raw', encoding: 'pcm_s16le', sample_rate: SAMPLE_RATE },
+                transcription_config: { language: 'ja', diarization: 'speaker', enable_partials: false, max_delay: 2 },
+            }));
+        });
+        socket.addEventListener('message', event => {
+            try {
+                const message = JSON.parse(event.data);
+                if (message.message === 'RecognitionStarted') {
+                    finish({ configured: true, ok: true, error: null });
+                } else if (message.message === 'Error') {
+                    finish({ configured: true, ok: false, error: `Speechmatics Error: ${message.type ?? ''}`.trim() });
+                }
+            } catch { /* 読み取れないメッセージは無視して継続 */ }
+        });
+        socket.addEventListener('error', () => finish({ configured: true, ok: false, error: 'Speechmatics 接続エラー（キー・ネットワーク確認）' }));
+        socket.addEventListener('close', () => finish({ configured: true, ok: false, error: 'Speechmatics 接続が切断されました' }));
+    });
 }
