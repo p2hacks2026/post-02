@@ -4,8 +4,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
     BYTES_PER_SECOND, MAX_SECONDS, demoSegments, summarize, transcribe,
 } from './analysis.mjs';
-import { openSpeechmatics, SELF_LABEL } from './speechmatics.mjs';
-import { Relay } from './relay.mjs';
+import { openSpeechmatics, probeSpeechmatics, SELF_LABEL } from './speechmatics.mjs';
+import { Relay, probeGemini } from './relay.mjs';
 
 const MAX_BYTES = MAX_SECONDS * BYTES_PER_SECOND;
 const MAX_SESSIONS = 8;
@@ -76,7 +76,7 @@ async function readVoiceProfile(request) {
     return identifiers;
 }
 
-export function createBackend({ analyzeAudio, streamAudio, relayEnabled = true } = {}) {
+export function createBackend({ analyzeAudio, streamAudio, relayEnabled = true, checks = {} } = {}) {
     const sessions = new Map();
     const microphoneAvailable = Boolean(analyzeAudio || streamAudio);
 
@@ -184,11 +184,32 @@ export function createBackend({ analyzeAudio, streamAudio, relayEnabled = true }
         });
     }
 
+    async function runCheck(check) {
+        if (typeof check !== 'function') return { configured: false, ok: false, error: 'チェックが未設定です' };
+        try {
+            return await check();
+        } catch (error) {
+            return { configured: true, ok: false, error: error?.message ?? String(error) };
+        }
+    }
+
     async function route(request, response) {
         const { pathname, searchParams } = new URL(request.url, 'http://localhost');
         const method = request.method;
         if (method === 'GET' && pathname === '/health') {
             return reply(response, 200, { microphoneAvailable, maxSeconds: MAX_SECONDS });
+        }
+        if (method === 'GET' && pathname === '/healthz') {
+            const [speechmatics, gemini] = await Promise.all([
+                runCheck(checks.checkSpeechmatics),
+                runCheck(checks.checkGemini),
+            ]);
+            return reply(response, 200, {
+                server: 'ok',
+                speechmatics,
+                gemini,
+                checkedAt: new Date().toISOString(),
+            });
         }
         if (method === 'POST' && pathname === '/sessions') {
             const mode = searchParams.get('mode');
@@ -326,7 +347,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const streamAudio = speechmaticsKey
         ? (callbacks, options) => openSpeechmatics(speechmaticsKey, callbacks, WebSocket, options) : undefined;
     const mode = getBackendMode({ speechmaticsKey, geminiKey, openAIKey: apiKey });
-    createBackend({ analyzeAudio, streamAudio }).listen(port, host, () => {
+    const checks = {
+        checkSpeechmatics: () => probeSpeechmatics(speechmaticsKey, WebSocket),
+        checkGemini: () => probeGemini(),
+    };
+    createBackend({ analyzeAudio, streamAudio, checks }).listen(port, host, () => {
         console.log(`CommunicationAssistant: http://${host}:${port} (${mode})`);
     });
 }
