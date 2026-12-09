@@ -392,7 +392,7 @@ private fun FeedbackCard(message: String) {
     ) {
         Box(Modifier.padding(horizontal = 24.dp, vertical = 8.dp)) {
             if (warning) {
-                Text("警告", Modifier.align(Alignment.TopStart), fontSize = 12.sp, lineHeight = 16.sp)
+                Text("警告・発話の偏り", Modifier.align(Alignment.TopStart), fontSize = 12.sp, lineHeight = 16.sp)
             }
             Text(
                 if (warning) message.removePrefix(BalanceWarningPrefix) else message,
