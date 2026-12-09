@@ -1,5 +1,6 @@
 package com.example.communicationassistant
 
+import android.Manifest
 import android.os.SystemClock
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
@@ -11,6 +12,7 @@ import com.example.communicationassistant.watchdata.WatchCommandReply
 import com.google.android.gms.tasks.Tasks
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -19,15 +21,20 @@ import org.junit.runner.RunWith
 class WatchConversationTest {
     @Test
     fun watchRequestsStartAndStopOnPhone() {
-        val server = InstrumentationRegistry.getArguments().getString("watchDemoServer")
-        assumeTrue("Pass watchDemoServer pointing to the local demo backend", !server.isNullOrEmpty())
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        assumeTrue(
+            "Pass watchLiveTest=true to record from the microphone against the deployed backend",
+            InstrumentationRegistry.getArguments().getString("watchLiveTest") == "true",
+        )
+        instrumentation.uiAutomation.grantRuntimePermission(
+            instrumentation.targetContext.packageName,
+            Manifest.permission.RECORD_AUDIO,
+        )
 
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             lateinit var session: SessionViewModel
             scenario.onActivity {
                 session = ViewModelProvider(it)[SessionViewModel::class.java]
-                session.changeMode(CaptureMode.Demo)
-                session.changeServer(checkNotNull(server))
             }
 
             assertEquals(WatchCommandReply.Accepted.name, request(WatchCommand.Start))
@@ -36,9 +43,10 @@ class WatchConversationTest {
             assertEquals(WatchCommandReply.ConversationChanged.name, request(WatchCommand.Stop, "previous-recording"))
             assertEquals(Phase.Recording, session.state.value.phase)
 
+            waitUntil(session, timeoutMillis = 15_000) { (it.result?.receivedSeconds ?: 0.0) >= 1.0 }
             val recordingId = checkNotNull(session.state.value.result).id
             assertEquals(WatchCommandReply.Accepted.name, request(WatchCommand.Stop, recordingId))
-            waitForPhase(session, Phase.Complete)
+            waitUntil(session, timeoutMillis = 60_000) { it.phase == Phase.Complete }
 
             scenario.moveToState(Lifecycle.State.CREATED)
             assertEquals(WatchCommandReply.OpenPhone.name, request(WatchCommand.Start))
@@ -53,10 +61,16 @@ class WatchConversationTest {
     }
 
     private fun waitForPhase(session: SessionViewModel, phase: Phase) {
-        val deadline = SystemClock.uptimeMillis() + 8_000
-        while (session.state.value.phase != phase && SystemClock.uptimeMillis() < deadline) {
+        waitUntil(session, timeoutMillis = 15_000) { it.phase == phase }
+    }
+
+    private fun waitUntil(session: SessionViewModel, timeoutMillis: Long, condition: (SessionUiState) -> Boolean) {
+        val deadline = SystemClock.uptimeMillis() + timeoutMillis
+        while (!condition(session.state.value) && session.state.value.phase != Phase.Failed &&
+            SystemClock.uptimeMillis() < deadline
+        ) {
             SystemClock.sleep(50)
         }
-        assertEquals(session.state.value.error, phase, session.state.value.phase)
+        assertTrue(session.state.value.error, condition(session.state.value))
     }
 }

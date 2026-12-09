@@ -34,6 +34,7 @@ android {
     }
     sourceSets.named("main") {
         kotlin.directories += rootProject.file("watch-data/src/main/java").absolutePath
+        kotlin.directories += rootProject.file("shared-ui/src/main/java").absolutePath
     }
 
     buildFeatures {

@@ -29,18 +29,17 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.wear.compose.material3.Button
-import androidx.wear.compose.material3.ButtonDefaults
 import androidx.wear.compose.material3.Text
+import com.example.communicationassistant.palette.AppPalette
+import com.example.communicationassistant.palette.recordingTime
 import com.example.communicationassistant.watchdata.WatchCommand
 import com.example.communicationassistant.watchdata.WatchFeedback
 import kotlin.math.roundToInt
-
-private val RatioColor = Color(0xFFFFC300)
-private val CenterColor = Color(0xFFD6D6D6)
 
 @Composable
 internal fun WatchScreen(
@@ -60,11 +59,7 @@ internal fun WatchScreen(
         feedback?.recording == true -> FeedbackScreen(feedback, pendingCommand == WatchCommand.Stop, onStop)
         pendingCommand == WatchCommand.Start -> WatchStatusScreen(R.string.confirming_start)
         feedback?.busy == true -> WatchStatusScreen(R.string.phone_processing)
-        else -> WatchStatusScreen(
-            R.string.before_conversation,
-            R.string.before_conversation_hint,
-            onStart = onStart,
-        )
+        else -> WatchStartScreen(onStart)
     }
 }
 
@@ -72,8 +67,18 @@ internal fun WatchScreen(
 private fun FeedbackScreen(feedback: WatchFeedback, stopping: Boolean, onStop: () -> Unit) {
     val speaker = feedback.speakers.firstOrNull { it.isSelf } ?: feedback.speakers.maxByOrNull { it.share }
     val warning = feedback.warning
+    val elapsed = recordingTime(feedback.recordingStartedAtMillis)
+    val progress = if (speaker == null) {
+        stringResource(R.string.waiting_for_speech)
+    } else {
+        val share = stringResource(R.string.speech_share_value, (speaker.share * 100).roundToInt())
+        "${stringResource(R.string.speaker_share_label, speaker.name)} $share"
+    }
+    val stopLabel = stringResource(if (stopping) R.string.confirming_stop else R.string.end_conversation)
+    val timeText = if (stopping) stopLabel else elapsed ?: stringResource(R.string.conversation_in_progress)
+
     BoxWithConstraints(
-        modifier = Modifier.fillMaxSize().background(Color.Black),
+        Modifier.fillMaxSize().background(Color.Black),
         contentAlignment = Alignment.Center,
     ) {
         val diameter = minOf(maxWidth, maxHeight)
@@ -81,23 +86,14 @@ private fun FeedbackScreen(feedback: WatchFeedback, stopping: Boolean, onStop: (
         val density = LocalDensity.current
         fun font(designPixels: Int) = with(density) { (unit * designPixels).toSp() }
 
-        val stopLabel = stringResource(if (stopping) R.string.confirming_stop else R.string.end_conversation)
-        val canStop = feedback.recordingId != null && !stopping
         Box(Modifier.size(diameter).clip(CircleShape)) {
-            Image(
-                painter = painterResource(R.drawable.watch_track),
-                contentDescription = null,
-                modifier = Modifier.align(Alignment.Center).size(unit * 464).graphicsLayer {
-                    rotationZ = -94f
-                    scaleY = -1f
-                },
-            )
+            WatchRing(Modifier.align(Alignment.Center).size(unit * 464))
             if (speaker != null) {
                 Canvas(Modifier.fillMaxSize()) {
                     val inset = size.width * (17.25f / 480)
                     val extent = size.width - 2 * inset
                     drawArc(
-                        color = RatioColor,
+                        color = AppPalette.Coral,
                         startAngle = -90f,
                         sweepAngle = speaker.share.toFloat() * 360f,
                         useCenter = false,
@@ -109,72 +105,40 @@ private fun FeedbackScreen(feedback: WatchFeedback, stopping: Boolean, onStop: (
             }
 
             Box(
-                modifier = Modifier.align(Alignment.Center).size(unit * 240).clip(CircleShape)
-                    .background(CenterColor)
-                    .clickable(enabled = canStop, onClickLabel = stopLabel, role = Role.Button, onClick = onStop),
-                contentAlignment = Alignment.Center,
+                Modifier.align(Alignment.Center).size(unit * 248)
+                    .semantics { stateDescription = progress }
+                    .clickable(
+                        enabled = feedback.recordingId != null && !stopping,
+                        onClickLabel = stopLabel,
+                        role = Role.Button,
+                        onClick = onStop,
+                    ),
             ) {
-                Column(Modifier.width(unit * 200), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = stringResource(R.string.conversation_in_progress),
-                        color = Color.Black,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = font(if (warning == null) 28 else 24),
-                        lineHeight = font(30),
-                    )
-                    if (speaker == null) {
-                        Text(
-                            text = stringResource(R.string.waiting_for_speech),
-                            color = Color.Black,
-                            fontSize = font(26),
-                            lineHeight = font(38),
-                            textAlign = TextAlign.Center,
-                        )
-                    } else {
-                        Text(
-                            text = stringResource(R.string.speech_share_value, (speaker.share * 100).roundToInt()),
-                            color = Color.Black,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = font(if (warning == null) 62 else 52),
-                            lineHeight = font(if (warning == null) 68 else 58),
-                        )
-                        Text(
-                            text = stringResource(R.string.speaker_share_label, speaker.name),
-                            color = Color.Black,
-                            fontSize = font(26),
-                            lineHeight = font(if (warning == null) 34 else 30),
-                            textAlign = TextAlign.Center,
-                        )
-                    }
-                    if (feedback.recordingId != null) {
-                        Text(
-                            text = stopLabel,
-                            color = Color.Black,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = font(26),
-                            lineHeight = font(if (warning == null) 34 else 30),
-                        )
-                    }
-                }
+                Image(painterResource(R.drawable.watch_stop), stopLabel, Modifier.fillMaxSize())
+                Text(
+                    timeText,
+                    modifier = Modifier.align(Alignment.TopCenter).offset(y = unit * 176),
+                    color = Color.Black,
+                    fontSize = font(if (elapsed != null && !stopping) 32 else 24),
+                    lineHeight = font(38),
+                )
             }
 
-            if (warning != null) {
+            warning?.let {
                 Image(
-                    painter = painterResource(R.drawable.watch_alert),
+                    painterResource(R.drawable.watch_warning_top),
                     contentDescription = null,
                     modifier = Modifier.offset(y = unit * -86).size(width = diameter, height = unit * 240),
                 )
                 Image(
-                    painter = painterResource(R.drawable.watch_footer),
+                    painterResource(R.drawable.watch_warning_bottom),
                     contentDescription = null,
                     modifier = Modifier.offset(y = unit * 328).size(width = diameter, height = unit * 240)
                         .graphicsLayer { scaleY = -1f },
                 )
-                Box(
-                    modifier = Modifier.fillMaxSize().semantics { liveRegion = LiveRegionMode.Polite },
-                ) {
+                Box(Modifier.fillMaxSize().semantics { liveRegion = LiveRegionMode.Polite }) {
                     Text(
-                        text = "!",
+                        "!",
                         modifier = Modifier.align(Alignment.TopCenter).offset(y = unit * 4),
                         color = Color.Black,
                         fontWeight = FontWeight.Black,
@@ -182,17 +146,19 @@ private fun FeedbackScreen(feedback: WatchFeedback, stopping: Boolean, onStop: (
                         lineHeight = font(70),
                     )
                     Text(
-                        text = stringResource(R.string.balance_warning),
+                        stringResource(if (feedback.discriminationWarning) R.string.discrimination_warning else R.string.balance_warning),
                         modifier = Modifier.align(Alignment.TopCenter).offset(y = unit * 75),
                         color = Color.Black,
+                        fontFamily = FontFamily.Serif,
                         fontWeight = FontWeight.Black,
                         fontSize = font(48),
                         lineHeight = font(60),
                     )
                     Text(
-                        text = warning,
-                        modifier = Modifier.align(Alignment.TopCenter).offset(y = unit * 363).width(unit * 304),
-                        color = RatioColor,
+                        it,
+                        modifier = Modifier.align(Alignment.TopCenter).offset(y = unit * 365).width(unit * 304),
+                        color = AppPalette.AlertYellow,
+                        fontFamily = FontFamily.Serif,
                         fontWeight = FontWeight.Bold,
                         fontSize = font(29),
                         lineHeight = font(35),
@@ -207,11 +173,39 @@ private fun FeedbackScreen(feedback: WatchFeedback, stopping: Boolean, onStop: (
 }
 
 @Composable
+private fun WatchRing(modifier: Modifier) {
+    Image(
+        painterResource(R.drawable.watch_ring),
+        contentDescription = null,
+        modifier = modifier.graphicsLayer {
+            rotationZ = -94f
+            scaleY = -1f
+        },
+    )
+}
+
+@Composable
+private fun WatchStartScreen(onStart: () -> Unit) {
+    BoxWithConstraints(
+        Modifier.fillMaxSize().background(Color.Black),
+        contentAlignment = Alignment.Center,
+    ) {
+        val unit = minOf(maxWidth, maxHeight) / 480
+        WatchRing(Modifier.size(unit * 464))
+        Image(
+            painterResource(R.drawable.watch_start),
+            contentDescription = stringResource(R.string.start_conversation),
+            modifier = Modifier.size(unit * 248).clip(CircleShape)
+                .clickable(role = Role.Button, onClick = onStart),
+        )
+    }
+}
+
+@Composable
 private fun WatchStatusScreen(
     title: Int,
     hint: Int? = null,
     needsAttention: Boolean = false,
-    onStart: (() -> Unit)? = null,
 ) {
     BoxWithConstraints(
         modifier = Modifier.fillMaxSize().background(Color.Black),
@@ -229,7 +223,7 @@ private fun WatchStatusScreen(
         ) {
             Text(
                 text = stringResource(title),
-                color = if (needsAttention) RatioColor else Color.White,
+                color = if (needsAttention) AppPalette.Peach else AppPalette.Cream,
                 fontWeight = FontWeight.Bold,
                 fontSize = font(44),
                 lineHeight = font(54),
@@ -238,20 +232,13 @@ private fun WatchStatusScreen(
             hint?.let {
                 Text(
                     text = stringResource(it),
-                    color = CenterColor,
+                    color = AppPalette.Cream,
                     fontSize = font(29),
                     lineHeight = font(40),
                     textAlign = TextAlign.Center,
                 )
             }
-            if (onStart != null) {
-                Button(
-                    onClick = onStart,
-                    colors = ButtonDefaults.buttonColors(containerColor = RatioColor, contentColor = Color.Black),
-                ) {
-                    Text(stringResource(R.string.start_conversation))
-                }
-            }
+
         }
     }
 }

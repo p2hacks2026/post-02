@@ -21,29 +21,19 @@ internal data class SessionResult(
     val speakers: List<Speaker>,
     val summary: String?,
     val feedback: List<String>?,
-    val aiAnswer: String?,
-    val segments: List<TranscriptSegment>,
-    val partialTranscript: String?,
-    val partialIsSelf: Boolean,
     val warning: BalanceWarning?,
     val error: String?,
     val realtime: Boolean,
     val voiceProfile: String?,
+    val segments: List<TranscriptSegment> = emptyList(),
+    val partialTranscript: String? = null,
+    val partialIsSelf: Boolean = false,
+    val aiAnswer: String? = null,
 )
 
-internal class SessionClient(server: String) {
-    private val root = try {
-        URI(server.trim()).also {
-            require(it.scheme in setOf("http", "https") && it.host != null &&
-                it.rawUserInfo == null && it.rawQuery == null && it.rawFragment == null &&
-                it.rawPath in setOf("", "/") && it.port in -1..65535 && it.port != 0)
-        }.toString().trimEnd('/')
-    } catch (_: Exception) {
-        throw IllegalArgumentException("サーバーURLを確認してください。例 $DEPLOYED_SERVER_URL")
-    }
-
-    suspend fun start(mode: CaptureMode, voiceProfile: String?) = request(
-        "POST", "/sessions?mode=${mode.apiName}",
+internal class SessionClient {
+    suspend fun start(enroll: Boolean, voiceProfile: String?) = request(
+        "POST", "/sessions?mode=${if (enroll) "enroll" else "microphone"}",
         voiceProfile?.let { JSONObject().put("voiceProfile", JSONArray(it)).toString().toByteArray() },
         contentType = "application/json",
     )
@@ -60,7 +50,7 @@ internal class SessionClient(server: String) {
         contentType: String = "application/octet-stream",
     ): SessionResult =
         withContext(Dispatchers.IO) {
-            val connection = URI(root + path).toURL().openConnection() as HttpURLConnection
+            val connection = URI(DEPLOYED_SERVER_URL + path).toURL().openConnection() as HttpURLConnection
             try {
                 connection.requestMethod = method
                 connection.connectTimeout = 5_000
@@ -100,26 +90,28 @@ internal class SessionClient(server: String) {
                 val speaker = speakers.getJSONObject(index)
                 Speaker(speaker.getInt("speaker"), speaker.getDouble("seconds"), speaker.getInt("turns"), speaker.getDouble("share"))
             },
-            summary = json.optionalText("summary"),
+            summary = (json.opt("summary") as? String)?.trim()?.takeIf { it.isNotEmpty() },
             feedback = json.optJSONArray("feedback")?.let { entries ->
                 List(entries.length()) { entries.opt(it) as? String }
                     .mapNotNull { it?.trim()?.takeIf(String::isNotEmpty) }
             },
-            aiAnswer = json.optionalText("aiAnswer"),
-            segments = json.optJSONArray("segments")?.let { entries ->
-                List(entries.length()) { index ->
-                    val segment = entries.getJSONObject(index)
-                    TranscriptSegment(segment.getInt("speaker"), segment.getString("text"))
-                }
-            }.orEmpty(),
-            partialTranscript = json.optionalText("partialTranscript"),
-            partialIsSelf = json.optBoolean("partialIsSelf"),
             warning = json.optJSONObject("warning")?.let {
                 BalanceWarning(it.getInt("speaker"), it.getDouble("share"))
             },
             error = if (json.isNull("error")) null else json.getString("error"),
             realtime = json.optBoolean("realtime"),
             voiceProfile = json.optJSONArray("voiceProfile")?.toString(),
+            segments = json.optJSONArray("segments")?.let { entries ->
+                (0 until entries.length()).mapNotNull { index ->
+                    val segment = entries.optJSONObject(index) ?: return@mapNotNull null
+                    val text = segment.optionalText("text") ?: return@mapNotNull null
+                    val speaker = segment.optInt("speaker", -1)
+                    if (speaker >= 0) TranscriptSegment(speaker, text) else null
+                }
+            }.orEmpty(),
+            partialTranscript = json.optionalText("partialTranscript"),
+            partialIsSelf = json.optBoolean("partialIsSelf"),
+            aiAnswer = json.optionalText("aiAnswer"),
         )
     }
 }
