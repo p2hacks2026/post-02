@@ -9,6 +9,17 @@ const LIVE_TIMEOUT_MS = 15_000;      // 返事を待つ最長時間
 const LIVE_REFRESH_MS = 780_000;     // 接続は約15分で切れるため、13分で張り直す
 const SEED_LINES = 100;              // 張り直すとき、Live に入れ直す過去の発言数（適当に100にしている）
 const POST_TIMEOUT_MS = 10_000;
+const RETRY_DELAY_MS = 1_000;        // 再試行まで1秒待つ
+const MAX_RETRY_DELAY_MS = 30_000;
+const STOP_TIMEOUT_MS = LIVE_TIMEOUT_MS + 5_000;
+
+function delay(ms) {
+    return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+function retryDelay(attempt) {
+    return Math.min(RETRY_DELAY_MS * 2 ** (attempt - 1), MAX_RETRY_DELAY_MS);
+}
 
 // Gemini への指示(とても適当)
 const SYSTEM_PROMPT = `あなたは、会話を支援するAIです。
@@ -166,16 +177,16 @@ export class Relay {
      *        回答の渡し先。省略すると画面に出し、OUTPUT_URL があればそこへ送る。
      * その他 apiKey / outputUrl / model / apiVersion で .env の値を上書きできる。
      */
-    constructor({ onAnswer, ...overrides } = {}) {
+    constructor({ onAnswer, liveChannel, ...overrides } = {}) {
         this.config = readConfig(overrides);
         this.onAnswer = onAnswer ?? (answer => sendToApi(answer, this.config.outputUrl));
         this.history = [];          // 過去の発言（接続を張り直すときに使う）
         this.pending = [];          // まだ Gemini に送っていない発言
-        this.live = new LiveChannel(this.config);
-        this.busy = false;
+        this.live = liveChannel ?? new LiveChannel(this.config);
         this.stopped = true;
+        this.stopRequested = false;
+        this.accepting = false;
         this.wake = null;
-        this.drainWaiters = [];
         this.worker = null;
     }
 
@@ -183,56 +194,73 @@ export class Relay {
         if (!this.config.apiKey) throw new Error('.env に AI_API_KEY がありません。');
         await this.live.connect();
         this.stopped = false;
+        this.stopRequested = false;
+        this.accepting = true;
         this.worker = this.runWorker();
         console.log(`Live API 接続OK: ${this.config.model}`);
     }
 
     /** 送った発言への回答が出そろうのを待ってから、接続を閉じる。 */
     async stop() {
-        if (this.pending.length || this.busy) {
-            const drained = new Promise(resolve => this.drainWaiters.push(resolve));
-            await withTimeout(drained, LIVE_TIMEOUT_MS + 5_000, '').catch(() => {});
-        }
-        this.stopped = true;
+        if (this.stopped) return;
+        this.accepting = false;
+        this.stopRequested = true;
         this.wake?.();
-        this.live.close();
-        await this.worker;
+        await withTimeout(
+            this.worker,
+            STOP_TIMEOUT_MS,
+            'Geminiへの送信が完了していません。キューを保持して再試行を続けます。',
+        );
     }
 
     /** 確定した文字起こしを受け取るたびに呼ぶ。 */
     onLine(speaker, text) {
         const trimmed = String(text ?? '').trim();
-        if (!trimmed || this.stopped) return;
+        if (!trimmed || !this.accepting) return;
         this.pending.push(`${speaker}: ${trimmed}`);
         this.wake?.();
     }
 
     async runWorker() {
-        while (!this.stopped) {
-            if (!this.pending.length) {
-                this.notifyDrained();
-                await new Promise(resolve => { this.wake = resolve; });
-                this.wake = null;
-                continue;
-            }
-            const lines = this.pending.splice(0);     // 待っている間にたまった発言は、まとめて送る
-            this.busy = true;
-            try {
-                const answer = await this.live.ask(lines.join('\n'), this.history.slice(-SEED_LINES));
-                this.history.push(...lines);
-                if (answer) await this.onAnswer(answer);
-            } catch (error) {
-                console.log(`[Liveでエラー] ${error.name} ${error.message}`);
-            } finally {
-                this.busy = false;
-            }
-        }
-        this.notifyDrained();
-    }
+        try {
+            while (true) {
+                if (!this.pending.length) {
+                    if (this.stopRequested) break;
+                    await new Promise(resolve => { this.wake = resolve; });
+                    this.wake = null;
+                    continue;
+                }
 
-    notifyDrained() {
-        if (this.pending.length || this.busy) return;
-        for (const resolve of this.drainWaiters.splice(0)) resolve();
+                const lines = this.pending.splice(0);     // 待っている間にたまった発言は、まとめて送る
+                let attempt = 0;
+                let answer;
+                while (true) {
+                    attempt++;
+                    try {
+                        answer = await this.live.ask(lines.join('\n'), this.history.slice(-SEED_LINES));
+                        break;
+                    } catch (error) {
+                        const waitMs = retryDelay(attempt);
+                        const message = error instanceof Error ? `${error.name} ${error.message}` : String(error);
+                        // タイムアウト時はGemini側で処理済みの可能性があり、再送は重複することがある。
+                        console.error(`[Gemini送信失敗] ${message}。${waitMs}ms後に${attempt}回目の再試行をします。`);
+                        await delay(waitMs);
+                    }
+                }
+
+                this.history.push(...lines);
+                if (answer) {
+                    try {
+                        await this.onAnswer(answer);
+                    } catch (error) {
+                        console.error(`[回答処理エラー] ${error.name} ${error.message}`);
+                    }
+                }
+            }
+        } finally {
+            this.stopped = true;
+            this.live.close();
+        }
     }
 }
 
