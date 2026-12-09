@@ -8,7 +8,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal data class Speaker(val id: Int, val seconds: Double, val turns: Int, val share: Double)
-internal data class TranscriptLine(val speaker: Int, val start: Double, val text: String)
 internal data class BalanceWarning(val speaker: Int, val share: Double)
 internal data class SessionResult(
     val id: String,
@@ -16,12 +15,11 @@ internal data class SessionResult(
     val receivedSeconds: Double,
     val analyzedSeconds: Double,
     val speakers: List<Speaker>,
-    val transcript: List<TranscriptLine>,
+    val summary: String?,
+    val feedback: List<String>?,
     val warning: BalanceWarning?,
     val error: String?,
     val realtime: Boolean,
-    val partialTranscript: String,
-    val partialIsSelf: Boolean,
     val voiceProfile: String?,
 )
 
@@ -82,7 +80,6 @@ internal class SessionClient(server: String) {
 
     private fun parseResult(json: JSONObject): SessionResult {
         val speakers = json.getJSONArray("speakers")
-        val segments = json.getJSONArray("segments")
         return SessionResult(
             id = json.getString("id"),
             status = json.getString("status"),
@@ -92,17 +89,16 @@ internal class SessionClient(server: String) {
                 val speaker = speakers.getJSONObject(index)
                 Speaker(speaker.getInt("speaker"), speaker.getDouble("seconds"), speaker.getInt("turns"), speaker.getDouble("share"))
             },
-            transcript = List(segments.length()) { index ->
-                val segment = segments.getJSONObject(index)
-                TranscriptLine(segment.getInt("speaker"), segment.getDouble("start"), segment.getString("text"))
+            summary = (json.opt("summary") as? String)?.trim()?.takeIf { it.isNotEmpty() },
+            feedback = json.optJSONArray("feedback")?.let { entries ->
+                List(entries.length()) { entries.opt(it) as? String }
+                    .mapNotNull { it?.trim()?.takeIf(String::isNotEmpty) }
             },
             warning = json.optJSONObject("warning")?.let {
                 BalanceWarning(it.getInt("speaker"), it.getDouble("share"))
             },
             error = if (json.isNull("error")) null else json.getString("error"),
             realtime = json.optBoolean("realtime"),
-            partialTranscript = json.optString("partialTranscript"),
-            partialIsSelf = json.optBoolean("partialIsSelf"),
             voiceProfile = json.optJSONArray("voiceProfile")?.toString(),
         )
     }

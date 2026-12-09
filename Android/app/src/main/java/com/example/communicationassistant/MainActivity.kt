@@ -17,10 +17,18 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
+import com.example.communicationassistant.watchdata.WatchCommand
+import com.example.communicationassistant.watchdata.WatchCommandReply
 import com.example.communicationassistant.ui.theme.CommunicationAssistantTheme
 
 class MainActivity : ComponentActivity() {
+    companion object {
+        internal var activeForWatch: MainActivity? = null
+            private set
+    }
+
     private val session by lazy { ViewModelProvider(this)[SessionViewModel::class.java] }
     private var enrollAfterPermission = false
     private var dummyAfterPermission = false
@@ -103,7 +111,39 @@ class MainActivity : ComponentActivity() {
         Toast.makeText(this, "端末の設定で会話フィードバック通知を許可してください。", Toast.LENGTH_LONG).show()
     }
 
+    internal fun handleWatchCommand(command: WatchCommand, recordingId: String): WatchCommandReply {
+        val state = session.state.value
+        return when (command) {
+            WatchCommand.Start -> when {
+                !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) -> WatchCommandReply.OpenPhone
+                state.phase.busy -> WatchCommandReply.Busy
+                state.mode == CaptureMode.Microphone &&
+                    ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED -> {
+                    start(enroll = false)
+                    WatchCommandReply.MicrophonePermission
+                }
+                else -> {
+                    session.start(enroll = false)
+                    WatchCommandReply.Accepted
+                }
+            }
+            WatchCommand.Stop -> when {
+                recordingId.isEmpty() || state.enrolling || state.result?.id != recordingId -> WatchCommandReply.ConversationChanged
+                else -> {
+                    session.stop()
+                    WatchCommandReply.Accepted
+                }
+            }
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        activeForWatch = this
+    }
+
     override fun onStop() {
+        if (activeForWatch === this) activeForWatch = null
         session.stop()
         super.onStop()
     }
