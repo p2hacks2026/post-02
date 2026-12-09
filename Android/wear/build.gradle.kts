@@ -12,16 +12,21 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.example.communicationassistant.wear"
+        applicationId = "com.example.communicationassistant"
         minSdk = 30
         targetSdk = 36
         versionCode = 1
         versionName = "1.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
+    }
+
+    sourceSets.named("main") {
+        kotlin.directories += rootProject.file("watch-data/src/main/java").absolutePath
     }
 
     buildFeatures {
@@ -30,8 +35,14 @@ android {
 }
 
 dependencies {
+    implementation(libs.play.services.wearable)
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.wear.compose.material3)
+    androidTestImplementation(libs.androidx.junit)
+    androidTestImplementation(libs.androidx.espresso.core)
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(platform(libs.androidx.compose.bom))
+    androidTestImplementation(libs.androidx.compose.ui.test.junit4)
 }

@@ -7,8 +7,11 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
+internal const val DEPLOYED_SERVER_URL = "https://communicationassistant.fly.dev"
+
+internal data class TranscriptSegment(val speaker: Int, val text: String)
+
 internal data class Speaker(val id: Int, val seconds: Double, val turns: Int, val share: Double)
-internal data class TranscriptLine(val speaker: Int, val start: Double, val text: String)
 internal data class BalanceWarning(val speaker: Int, val share: Double)
 internal data class SessionResult(
     val id: String,
@@ -16,12 +19,15 @@ internal data class SessionResult(
     val receivedSeconds: Double,
     val analyzedSeconds: Double,
     val speakers: List<Speaker>,
-    val transcript: List<TranscriptLine>,
+    val summary: String?,
+    val feedback: List<String>?,
+    val aiAnswer: String?,
+    val segments: List<TranscriptSegment>,
+    val partialTranscript: String?,
+    val partialIsSelf: Boolean,
     val warning: BalanceWarning?,
     val error: String?,
     val realtime: Boolean,
-    val partialTranscript: String,
-    val partialIsSelf: Boolean,
     val voiceProfile: String?,
 )
 
@@ -33,7 +39,7 @@ internal class SessionClient(server: String) {
                 it.rawPath in setOf("", "/") && it.port in -1..65535 && it.port != 0)
         }.toString().trimEnd('/')
     } catch (_: Exception) {
-        throw IllegalArgumentException("サーバーURLを確認してください。例 http://10.0.2.2:8765")
+        throw IllegalArgumentException("サーバーURLを確認してください。例 $DEPLOYED_SERVER_URL")
     }
 
     suspend fun start(mode: CaptureMode, voiceProfile: String?) = request(
@@ -80,9 +86,11 @@ internal class SessionClient(server: String) {
             }
         }
 
+    private fun JSONObject.optionalText(key: String): String? =
+        (opt(key) as? String)?.trim()?.takeIf(String::isNotEmpty)
+
     private fun parseResult(json: JSONObject): SessionResult {
         val speakers = json.getJSONArray("speakers")
-        val segments = json.getJSONArray("segments")
         return SessionResult(
             id = json.getString("id"),
             status = json.getString("status"),
@@ -92,17 +100,25 @@ internal class SessionClient(server: String) {
                 val speaker = speakers.getJSONObject(index)
                 Speaker(speaker.getInt("speaker"), speaker.getDouble("seconds"), speaker.getInt("turns"), speaker.getDouble("share"))
             },
-            transcript = List(segments.length()) { index ->
-                val segment = segments.getJSONObject(index)
-                TranscriptLine(segment.getInt("speaker"), segment.getDouble("start"), segment.getString("text"))
+            summary = json.optionalText("summary"),
+            feedback = json.optJSONArray("feedback")?.let { entries ->
+                List(entries.length()) { entries.opt(it) as? String }
+                    .mapNotNull { it?.trim()?.takeIf(String::isNotEmpty) }
             },
+            aiAnswer = json.optionalText("aiAnswer"),
+            segments = json.optJSONArray("segments")?.let { entries ->
+                List(entries.length()) { index ->
+                    val segment = entries.getJSONObject(index)
+                    TranscriptSegment(segment.getInt("speaker"), segment.getString("text"))
+                }
+            }.orEmpty(),
+            partialTranscript = json.optionalText("partialTranscript"),
+            partialIsSelf = json.optBoolean("partialIsSelf"),
             warning = json.optJSONObject("warning")?.let {
                 BalanceWarning(it.getInt("speaker"), it.getDouble("share"))
             },
             error = if (json.isNull("error")) null else json.getString("error"),
             realtime = json.optBoolean("realtime"),
-            partialTranscript = json.optString("partialTranscript"),
-            partialIsSelf = json.optBoolean("partialIsSelf"),
             voiceProfile = json.optJSONArray("voiceProfile")?.toString(),
         )
     }

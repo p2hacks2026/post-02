@@ -4,18 +4,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
     BYTES_PER_SECOND, MAX_SECONDS, demoSegments, summarize, transcribe,
 } from './analysis.mjs';
-import { openSpeechmatics, SELF_LABEL } from './speechmatics.mjs';
-import { Relay } from './relay.mjs';
-// backend/.env を読み込む
-const envPath = fileURLToPath(new URL('./.env', import.meta.url));
-
-try {
-    process.loadEnvFile(envPath);
-} catch (error) {
-    if (error.code !== 'ENOENT') {
-        throw error;
-    }
-}
+import { openSpeechmatics, probeSpeechmatics, SELF_LABEL } from './speechmatics.mjs';
+import { Relay, probeGemini } from './relay.mjs';
 
 const MAX_BYTES = MAX_SECONDS * BYTES_PER_SECOND;
 const MAX_SESSIONS = 8;
@@ -130,14 +120,22 @@ export function createBackend({
                     session.analyzedBytes = Math.max(session.analyzedBytes, Math.min(session.bytes, Math.round(end * BYTES_PER_SECOND)));
                 }
             },
-            complete(voiceProfile) {
+            async complete(voiceProfile) {
                 session.partialTranscript = '';
                 session.partialIsSelf = false;
                 session.voiceProfile = voiceProfile;
                 session.analyzedBytes = session.bytes;
-                session.status = 'complete';
 
-                stopRelay(session.relay);
+                // 最後の発言への Gemini 回答が aiAnswer に反映されてから完了にする
+                if (session.relay) {
+                    try {
+                        await session.relay.stop();
+                    } catch (error) {
+                        console.log(`   [Gemini終了エラー] ${error.name} ${error.message}`);
+                    }
+                }
+
+                session.status = 'complete';
             },
             warning(message) { session.error = message; },
             error(message) {
@@ -191,11 +189,32 @@ export function createBackend({
         });
     }
 
+    async function runCheck(check) {
+        if (typeof check !== 'function') return { configured: false, ok: false, error: 'チェックが未設定です' };
+        try {
+            return await check();
+        } catch (error) {
+            return { configured: true, ok: false, error: error?.message ?? String(error) };
+        }
+    }
+
     async function route(request, response) {
         const { pathname, searchParams } = new URL(request.url, 'http://localhost');
         const method = request.method;
         if (method === 'GET' && pathname === '/health') {
             return reply(response, 200, { microphoneAvailable, maxSeconds: MAX_SECONDS });
+        }
+        if (method === 'GET' && pathname === '/healthz') {
+            const [speechmatics, gemini] = await Promise.all([
+                runCheck(checks.checkSpeechmatics),
+                runCheck(checks.checkGemini),
+            ]);
+            return reply(response, 200, {
+                server: 'ok',
+                speechmatics,
+                gemini,
+                checkedAt: new Date().toISOString(),
+            });
         }
         if (method === 'POST' && pathname === '/sessions') {
             const mode = searchParams.get('mode');
@@ -334,6 +353,13 @@ export function createBackend({
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+    // ルートの .env を読み込む（単体実行時のみ。テスト時は import されても読み込まない）
+    try {
+        process.loadEnvFile(fileURLToPath(new URL('../.env', import.meta.url)));
+    } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+    }
+
     const apiKey = process.env.OPENAI_API_KEY?.trim();
     const speechmaticsKey = process.env.SPEECHMATICS_API_KEY?.trim();
     const geminiKey = process.env.AI_API_KEY?.trim();
@@ -343,7 +369,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const streamAudio = speechmaticsKey
         ? (callbacks, options) => openSpeechmatics(speechmaticsKey, callbacks, WebSocket, options) : undefined;
     const mode = getBackendMode({ speechmaticsKey, geminiKey, openAIKey: apiKey });
-    createBackend({ analyzeAudio, streamAudio }).listen(port, host, () => {
+    const checks = {
+        checkSpeechmatics: () => probeSpeechmatics(speechmaticsKey, WebSocket),
+        checkGemini: () => probeGemini(),
+    };
+    createBackend({ analyzeAudio, streamAudio, checks }).listen(port, host, () => {
         console.log(`CommunicationAssistant: http://${host}:${port} (${mode})`);
     });
 }
