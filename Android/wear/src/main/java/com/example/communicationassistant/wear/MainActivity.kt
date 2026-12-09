@@ -1,15 +1,23 @@
 package com.example.communicationassistant.wear
 
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.content.edit
+import androidx.wear.ambient.AmbientLifecycleObserver
 import androidx.wear.compose.material3.MaterialTheme
 import com.example.communicationassistant.watchdata.WATCH_FEEDBACK_PATH
 import com.example.communicationassistant.watchdata.WATCH_PHONE_CAPABILITY
@@ -40,26 +48,73 @@ class MainActivity : ComponentActivity(), DataClient.OnDataChangedListener, Capa
     private var observing = false
     private var capabilityRequest = 0
     private var feedbackRequest = 0
+    private var ambient by mutableStateOf(false)
+    private var burnInOffset by mutableStateOf(0)
+    private var shiftAmbientContent = false
+    private var restoreOngoingActivity = false
+    // This Activity uses ComponentActivity's registry directly and has no Fragment dependency.
+    @SuppressLint("InvalidFragmentVersionForActivityResult")
+    private val requestNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            restoreOngoingActivity = true
+            restoreOngoingActivityIfReady()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (packageManager.hasSystemFeature(PackageManager.FEATURE_WATCH)) observeAmbientMode()
         setContent {
             MaterialTheme {
-                val phones = reachablePhones
-                val node = phones.orEmpty().sorted().maxByOrNull { feedbackByNode[it]?.updatedAt ?: Long.MIN_VALUE }
-                val feedback = feedbackByNode[node]?.feedback
-
-                WatchScreen(
-                    phoneReachable = phones?.isNotEmpty(),
-                    feedback = feedback,
-                    pendingCommand = pending?.command,
-                    onStart = { node?.let { sendCommand(it, WatchCommand.Start) } },
-                    onStop = {
-                        val recordingId = feedback?.recordingId
-                        if (node != null && recordingId != null) sendCommand(node, WatchCommand.Stop, recordingId)
-                    },
-                )
+                ConversationContent()
             }
+        }
+        val preferences = getPreferences(MODE_PRIVATE)
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
+            !preferences.getBoolean("askedForNotifications", false)
+        ) {
+            preferences.edit { putBoolean("askedForNotifications", true) }
+            requestNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    private fun observeAmbientMode() {
+        lifecycle.addObserver(AmbientLifecycleObserver(this, object : AmbientLifecycleObserver.AmbientLifecycleCallback {
+            override fun onEnterAmbient(ambientDetails: AmbientLifecycleObserver.AmbientDetails) {
+                shiftAmbientContent = ambientDetails.burnInProtectionRequired
+                ambient = true
+            }
+
+            override fun onUpdateAmbient() {
+                if (shiftAmbientContent) burnInOffset = (burnInOffset + 1) % 4
+            }
+
+            override fun onExitAmbient() {
+                ambient = false
+                burnInOffset = 0
+            }
+        }))
+    }
+
+    @Composable
+    private fun ConversationContent() {
+        val phones = reachablePhones
+        val node = phones.orEmpty().sorted().maxByOrNull { feedbackByNode[it]?.updatedAt ?: Long.MIN_VALUE }
+        val feedback = feedbackByNode[node]?.feedback
+        if (ambient) {
+            AmbientConversationScreen(phones?.isNotEmpty(), feedback, burnInOffset)
+        } else {
+            WatchScreen(
+                phoneReachable = phones?.isNotEmpty(),
+                feedback = feedback,
+                pendingCommand = pending?.command,
+                onStart = { node?.let { sendCommand(it, WatchCommand.Start) } },
+                onStop = {
+                    val recordingId = feedback?.recordingId
+                    if (node != null && recordingId != null) sendCommand(node, WatchCommand.Stop, recordingId)
+                },
+            )
         }
     }
 
@@ -108,6 +163,17 @@ class MainActivity : ComponentActivity(), DataClient.OnDataChangedListener, Capa
     private fun updateReachablePhones(phones: Set<String>) {
         reachablePhones = phones
         pending?.let { if (it.node !in phones) clearPending() }
+        restoreOngoingActivityIfReady()
+    }
+
+    private fun restoreOngoingActivityIfReady() {
+        if (!restoreOngoingActivity) return
+        val phones = reachablePhones ?: return
+        val activeUpdates = feedbackByNode.filter { (node, update) -> node in phones && update.feedback.recording }
+        if (activeUpdates.isEmpty()) return
+        restoreOngoingActivity = false
+        val notifications = WatchConversationNotifications(this)
+        activeUpdates.forEach { (node, update) -> notifications.showConversation(node, update.feedback) }
     }
 
     private fun sendCommand(node: String, command: WatchCommand, recordingId: String = "") {
@@ -151,6 +217,7 @@ class MainActivity : ComponentActivity(), DataClient.OnDataChangedListener, Capa
                         val node = item.uri.host ?: continue
                         put(node, WatchFeedbackUpdate.from(item))
                     }
+                restoreOngoingActivityIfReady()
                 }
                 pending?.let { command ->
                     val update = feedbackByNode[command.node]

@@ -32,6 +32,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.wear.compose.material3.Button
 import androidx.wear.compose.material3.ButtonDefaults
 import androidx.wear.compose.material3.Text
@@ -41,6 +42,47 @@ import kotlin.math.roundToInt
 
 private val RatioColor = Color(0xFFFFC300)
 private val CenterColor = Color(0xFFD6D6D6)
+
+@Composable
+internal fun AmbientConversationScreen(phoneReachable: Boolean?, feedback: WatchFeedback?, burnInOffset: Int) {
+    val status = when {
+        phoneReachable == null -> R.string.checking_phone
+        !phoneReachable -> R.string.phone_disconnected
+        feedback?.recording == true -> R.string.conversation_in_progress
+        feedback?.busy == true -> R.string.phone_processing
+        else -> R.string.before_conversation
+    }
+    Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+        Column(
+            modifier = Modifier.offset(
+                x = if (burnInOffset < 2) (-3).dp else 3.dp,
+                y = if (burnInOffset % 2 == 0) (-3).dp else 3.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(stringResource(status), color = Color.LightGray)
+            if (status == R.string.conversation_in_progress && feedback != null) {
+                Text(feedback.summary(), color = Color.LightGray)
+                if (!feedback.warning.isNullOrBlank()) {
+                    Text(stringResource(R.string.balance_warning), color = Color.LightGray)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WatchFeedback.summary(): String {
+    val share = displaySpeaker()?.share
+    return if (share == null) {
+        stringResource(R.string.waiting_for_speech)
+    } else {
+        stringResource(R.string.ambient_speech_share, (share * 100).roundToInt())
+    }
+}
+
+internal fun WatchFeedback.displaySpeaker() = speakers.firstOrNull { it.isSelf } ?: speakers.maxByOrNull { it.share }
 
 @Composable
 internal fun WatchScreen(
@@ -70,7 +112,7 @@ internal fun WatchScreen(
 
 @Composable
 private fun FeedbackScreen(feedback: WatchFeedback, stopping: Boolean, onStop: () -> Unit) {
-    val speaker = feedback.speakers.firstOrNull { it.isSelf } ?: feedback.speakers.maxByOrNull { it.share }
+    val speaker = feedback.displaySpeaker()
     val warning = feedback.warning
     BoxWithConstraints(
         modifier = Modifier.fillMaxSize().background(Color.Black),

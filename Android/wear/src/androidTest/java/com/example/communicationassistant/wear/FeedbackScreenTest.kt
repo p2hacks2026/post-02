@@ -1,6 +1,8 @@
 package com.example.communicationassistant.wear
 
+import android.Manifest
 import android.graphics.Bitmap
+import android.os.Build
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -25,6 +27,7 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -34,6 +37,40 @@ import org.junit.runner.RunWith
 class FeedbackScreenTest {
     @get:Rule
     val compose = createEmptyComposeRule()
+
+    @Before
+    fun grantWatchNotifications() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            val instrumentation = InstrumentationRegistry.getInstrumentation()
+            instrumentation.uiAutomation.grantRuntimePermission(
+                instrumentation.targetContext.packageName,
+                Manifest.permission.POST_NOTIFICATIONS,
+            )
+        }
+    }
+
+    @Test
+    fun ambientScreenShowsLiveSummaryWithoutConversationControls() {
+        val feedback = mutableStateOf(WatchFeedback(recording = true))
+        ActivityScenario.launch(MainActivity::class.java).use { activity ->
+            activity.onActivity {
+                it.setContent { MaterialTheme { AmbientConversationScreen(true, feedback.value, 0) } }
+            }
+            awaitText("会話中", "発話の集計待ち")
+            compose.runOnIdle {
+                feedback.value = feedback.value.copy(
+                    speakers = listOf(WatchSpeaker("自分", 0.28, true), WatchSpeaker("話者1", 0.72, false)),
+                    warning = "話者1が72%を占めています。",
+                )
+            }
+            capture("ambient", "会話中", "発話割合 28%", "発話の偏り")
+            compose.onNodeWithText("会話終了").assertDoesNotExist()
+            compose.onNodeWithText("話者1が72%を占めています。").assertDoesNotExist()
+            compose.runOnIdle { feedback.value = WatchFeedback() }
+            awaitText("会話前")
+            compose.onNodeWithText("発話の偏り").assertDoesNotExist()
+        }
+    }
 
     @Test
     fun showsDisconnectedWhenNoPhoneAppIsReachable() {
