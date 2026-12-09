@@ -1,17 +1,27 @@
-# Fly.io 設定（CommunicationAssistant backend）
-app = "communicationassistant"
-primary_region = "nrt"
+# fly.toml app configuration file generated for communicationassistant on 2026-12-09T14:33:36+09:00
+#
+# See https://docs.fly.io/reference/configuration for information about how to use this file.
+#
 
+app = 'communicationassistant'
+primary_region = 'nrt'
+
+[build]
 [env]
-  HOST = "0.0.0.0"   # server.mjs の既定が 127.0.0.1 のため、必ず 0.0.0.0 にする
-  PORT = "8080"      # internal_port と一致させる
+  HOST = '0.0.0.0'
+  PORT = '8080'
 
 [http_service]
   internal_port = 8080
   force_https = true
-  auto_stop_machines = false
+  auto_stop_machines = 'off'
   auto_start_machines = true
   min_machines_running = 1
 
   [[http_service.checks]]
-    path = "/health"
+    path = '/health'
+
+[[vm]]
+  memory = '1gb'
+  cpu_kind = 'shared'
+  cpus = 1
