@@ -73,7 +73,7 @@ function readConfig(overrides = {}) {
     return {
         apiKey: process.env.AI_API_KEY?.trim(),
         outputUrl: process.env.OUTPUT_URL ?? '',
-        model: process.env.LIVE_MODEL || 'gemini-3.5-flash',
+        model: process.env.LIVE_MODEL || 'gemini-3.5-flash-lite',
         apiVersion: process.env.LIVE_API_VERSION || 'v1beta',
         ...overrides,
     };
