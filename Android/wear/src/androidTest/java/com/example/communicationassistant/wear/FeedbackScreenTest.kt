@@ -1,8 +1,10 @@
 package com.example.communicationassistant.wear
 
 import android.Manifest
+import android.app.NotificationManager
 import android.graphics.Bitmap
 import android.os.Build
+import android.os.SystemClock
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -13,6 +15,7 @@ import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -26,6 +29,7 @@ import com.google.android.gms.wearable.Wearable
 import java.io.File
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -46,6 +50,33 @@ class FeedbackScreenTest {
                 instrumentation.targetContext.packageName,
                 Manifest.permission.POST_NOTIFICATIONS,
             )
+        }
+    }
+
+    @Test
+    fun postsWarningNotificationOnlyOutsideInteractiveScreen() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val manager = context.getSystemService(NotificationManager::class.java)
+        val notifications = WatchConversationNotifications(context)
+        val testNode = "alert-visibility-test"
+        fun hasWarning() = manager.activeNotifications.any { it.tag == testNode }
+
+        notifications.clearWarning(testNode)
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                compose.waitUntil(timeoutMillis = 10_000) { interactiveConversationScreen }
+                notifications.alertWarning(testNode)
+                // NotificationManager posts asynchronously.
+                SystemClock.sleep(500)
+                assertFalse(hasWarning())
+
+                scenario.moveToState(Lifecycle.State.CREATED)
+                assertFalse(interactiveConversationScreen)
+                notifications.alertWarning(testNode)
+                compose.waitUntil(timeoutMillis = 5_000) { hasWarning() }
+            }
+        } finally {
+            notifications.clearWarning(testNode)
         }
     }
 

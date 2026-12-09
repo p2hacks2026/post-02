@@ -8,7 +8,12 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
 import android.os.Build
+import android.os.VibrationAttributes
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.edit
 import androidx.wear.ongoing.OngoingActivity
@@ -20,6 +25,9 @@ import com.google.android.gms.wearable.DataEvent
 import com.google.android.gms.wearable.DataEventBuffer
 import com.google.android.gms.wearable.WearableListenerService
 import kotlin.math.roundToInt
+
+@Volatile
+internal var interactiveConversationScreen = false
 
 class WatchFeedbackListenerService : WearableListenerService() {
     private val history by lazy { getSharedPreferences("watch_feedback_history", MODE_PRIVATE) }
@@ -51,7 +59,7 @@ class WatchFeedbackListenerService : WearableListenerService() {
 
         if (feedback.recording) {
             notifications.showConversation(node, feedback)
-            if (warning && !sameWarning) notifications.showWarning(node)
+            if (warning && !sameWarning) notifications.alertWarning(node)
             if (!warning) notifications.clearWarning(node)
         } else {
             notifications.clearConversation(node)
@@ -91,7 +99,31 @@ internal class WatchConversationNotifications(private val context: Context) {
         manager.notify(node, CONVERSATION, builder.build())
     }
 
-    fun showWarning(node: String) {
+    fun alertWarning(node: String) {
+        if (interactiveConversationScreen) {
+            vibrateWarning()
+        } else {
+            showWarning(node)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun vibrateWarning() {
+        val effect = VibrationEffect.createWaveform(warningVibrationPattern, -1)
+        if (Build.VERSION.SDK_INT >= 33) {
+            context.getSystemService(VibratorManager::class.java)?.defaultVibrator?.vibrate(
+                effect,
+                VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH),
+            )
+        } else {
+            context.getSystemService(Vibrator::class.java)?.vibrate(
+                effect,
+                AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION).build(),
+            )
+        }
+    }
+
+    private fun showWarning(node: String) {
         if (Build.VERSION.SDK_INT >= 33 &&
             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) return
@@ -102,7 +134,7 @@ internal class WatchConversationNotifications(private val context: Context) {
         ).apply {
             setSound(null, null)
             enableVibration(true)
-            vibrationPattern = longArrayOf(0L, 250L, 100L, 250L)
+            vibrationPattern = warningVibrationPattern
         }
         manager.createNotificationChannel(channel)
         manager.notify(
@@ -138,5 +170,6 @@ internal class WatchConversationNotifications(private val context: Context) {
         const val WARNING_CHANNEL = "conversation_warning"
         const val CONVERSATION = 1
         const val WARNING = 2
+        val warningVibrationPattern = longArrayOf(0L, 250L, 100L, 250L)
     }
 }

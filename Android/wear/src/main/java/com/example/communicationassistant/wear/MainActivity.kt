@@ -49,6 +49,7 @@ class MainActivity : ComponentActivity(), DataClient.OnDataChangedListener, Capa
     private var capabilityRequest = 0
     private var feedbackRequest = 0
     private var ambient by mutableStateOf(false)
+    private var resumed = false
     private var burnInOffset by mutableStateOf(0)
     private var shiftAmbientContent = false
     private var restoreOngoingActivity = false
@@ -84,6 +85,7 @@ class MainActivity : ComponentActivity(), DataClient.OnDataChangedListener, Capa
             override fun onEnterAmbient(ambientDetails: AmbientLifecycleObserver.AmbientDetails) {
                 shiftAmbientContent = ambientDetails.burnInProtectionRequired
                 ambient = true
+                updateInteractiveState()
             }
 
             override fun onUpdateAmbient() {
@@ -93,6 +95,7 @@ class MainActivity : ComponentActivity(), DataClient.OnDataChangedListener, Capa
             override fun onExitAmbient() {
                 ambient = false
                 burnInOffset = 0
+                updateInteractiveState()
             }
         }))
     }
@@ -129,6 +132,27 @@ class MainActivity : ComponentActivity(), DataClient.OnDataChangedListener, Capa
         capabilityClient.addListener(this, WATCH_PHONE_CAPABILITY).addOnCompleteListener {
             if (observing) refreshPhones()
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        resumed = true
+        updateInteractiveState()
+    }
+
+    override fun onPause() {
+        resumed = false
+        updateInteractiveState()
+        super.onPause()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        updateInteractiveState(hasFocus)
+    }
+
+    private fun updateInteractiveState(windowFocused: Boolean = hasWindowFocus()) {
+        interactiveConversationScreen = resumed && windowFocused && !ambient
     }
 
     override fun onStop() {
