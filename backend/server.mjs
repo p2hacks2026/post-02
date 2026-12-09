@@ -46,6 +46,7 @@ function readState(session) {
         partialIsSelf: session.partialIsSelf || undefined,
         voiceProfile: session.status === 'complete' ? session.voiceProfile : undefined,
         aiAnswer: session.aiAnswer ?? '',
+        feedback: session.feedback ?? [],
         ...session.analysis,
     };
 }
@@ -237,13 +238,16 @@ export function createBackend({
             const session = {
                 id: randomUUID(), mode, status: 'recording', chunks: [], bytes: 0, nextSequence: 0,
                 attemptedBytes: 0, analyzedBytes: 0, running: false, finished: false,
-                lastSeen: Date.now(), error: null, analysis: summarize([], 0), aiAnswer: '', relay: null,
+                lastSeen: Date.now(), error: null, analysis: summarize([], 0), aiAnswer: '', feedback: [], relay: null,
             };
 
             if (mode === 'microphone' && streamAudio && relayEnabled && geminiApiKey) {
                 session.relay = relayFactory({
                     onAnswer(answer) {
-                        session.aiAnswer = answer == 'なし' ? '' : answer;
+                        const item = String(answer ?? '').trim();
+                        if (!item || item === 'なし') return;
+                        if (!session.feedback.includes(item)) session.feedback.push(item);
+                        session.aiAnswer = item;   // 直近の検出も aiAnswer に残す（後方互換）
                     },
                 });
 
