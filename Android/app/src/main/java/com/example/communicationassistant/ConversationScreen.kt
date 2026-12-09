@@ -27,6 +27,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -193,17 +194,19 @@ private fun HistoryDetailScreen(log: ConversationLog, onBack: () -> Unit) {
                 .padding(horizontal = 39.dp, vertical = 24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            ConversationHeader("過去の会話", onBack)
+            ConversationHeader(log.startedAt.format(ConversationDate), onBack)
             Column(
-                Modifier.fillMaxWidth().clip(PanelShape).background(AppPalette.Cream)
-                    .border(1.dp, AppPalette.Coral, PanelShape).verticalScroll(rememberScrollState()).padding(24.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
+                    .padding(bottom = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(24.dp),
             ) {
-                Text(log.startedAt.format(ConversationDate), fontSize = 19.sp, lineHeight = 23.sp)
                 SpeechBalance(log.result.speakers)
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("要約", style = MaterialTheme.typography.titleMedium)
-                    Text(log.result.summary ?: "要約はありません。")
+                Column(
+                    Modifier.padding(horizontal = 19.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text("要約", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(log.result.summary ?: "要約はありません。", style = MaterialTheme.typography.bodyLarge)
                 }
                 ConversationFeedback(log.result, waiting = false)
             }
@@ -229,7 +232,7 @@ private fun ConversationHeader(title: String, onBack: () -> Unit) {
         }) {
             Triangle(-90f)
         }
-        Text(title, fontSize = 19.sp, lineHeight = 23.sp)
+        Text(title, fontSize = 19.sp, lineHeight = 23.sp, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -241,6 +244,7 @@ private fun ConversationButton(
     enabled: Boolean,
     active: Boolean,
     modifier: Modifier = Modifier,
+    showStopSymbol: Boolean = false,
 ) {
     Surface(
         onClick = onClick,
@@ -248,6 +252,7 @@ private fun ConversationButton(
         color = if (active) AppPalette.Peach else AppPalette.Coral,
         contentColor = if (active) AppPalette.Navy else AppPalette.Cream,
         shape = RoundedCornerShape(75.dp),
+        shadowElevation = 4.dp,
         modifier = modifier.fillMaxWidth().heightIn(min = 127.dp)
             .semantics { liveRegion = LiveRegionMode.Polite },
     ) {
@@ -256,7 +261,12 @@ private fun ConversationButton(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
         ) {
-            Text(title, fontSize = 31.sp, lineHeight = 38.sp)
+            if (showStopSymbol) {
+                Box(Modifier.size(50.dp).background(AppPalette.Coral))
+                Text(title, fontSize = 16.sp, lineHeight = 20.sp, fontWeight = FontWeight.Bold)
+            } else {
+                Text(title, fontSize = 31.sp, lineHeight = 38.sp)
+            }
             hint?.let { Text(it, fontSize = 13.sp, lineHeight = 16.sp) }
         }
     }
@@ -284,6 +294,7 @@ private fun RecordingScreen(state: SessionUiState, onStop: () -> Unit) {
                 onClick = { confirmStop = true },
                 enabled = canStop,
                 active = true,
+                showStopSymbol = state.phase == Phase.Recording,
                 modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 30.dp),
             )
             Column(
@@ -321,7 +332,13 @@ private fun SpeechBalance(speakers: List<Speaker>) {
     val selfShare = (speakers.firstOrNull { it.id == 0 }?.share ?: 0.0).coerceIn(0.0, 1.0)
     val otherShare = speakers.filter { it.id != 0 }.sumOf { it.share }.coerceIn(0.0, 1.0)
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text("発話割合", style = MaterialTheme.typography.titleMedium)
+        Text("発話割合", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        if (hasSpeech) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("自分  ${percent(selfShare)}", color = AppPalette.Wine, fontWeight = FontWeight.Bold)
+                Text("${percent(otherShare)}  相手", color = AppPalette.Navy, fontWeight = FontWeight.Bold)
+            }
+        }
         Canvas(
             Modifier.fillMaxWidth().height(30.dp).clip(PanelShape)
                 .border(1.dp, AppPalette.Wine, PanelShape),
@@ -340,11 +357,9 @@ private fun SpeechBalance(speakers: List<Speaker>) {
                 AppPalette.Coral,
             )
         }
-        Text(
-            if (hasSpeech) "自分 ${percent(selfShare)}  ·  その他 ${percent(otherShare)}"
-            else "集計できる発話がまだありません。",
-            style = MaterialTheme.typography.bodyMedium,
-        )
+        if (!hasSpeech) {
+            Text("集計できる発話がまだありません。", style = MaterialTheme.typography.bodyMedium)
+        }
     }
 }
 
@@ -353,17 +368,42 @@ internal fun speakerName(id: Int) = if (id == 0) "自分" else "話者$id"
 @Composable
 private fun ConversationFeedback(result: SessionResult?, waiting: Boolean) {
     val feedback = result?.feedback ?: listOfNotNull(result?.warning?.message())
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("フィードバック", style = MaterialTheme.typography.titleMedium)
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        val title = if (waiting) "フィードバック" else "フィードバック（全${feedback.size}件）"
+        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         if (feedback.isEmpty()) {
-            Text(
-                if (waiting) "フィードバックはまだありません。" else "フィードバックはありません。",
-            )
+            Text(if (waiting) "フィードバックはまだありません。" else "フィードバックはありません。")
         }
-        feedback.forEach { Notice(it, urgent = false) }
+        feedback.forEach { FeedbackCard(it) }
     }
 }
 
+@Composable
+private fun FeedbackCard(message: String) {
+    val warning = message.startsWith(BalanceWarningPrefix)
+    Surface(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 88.dp)
+            .semantics { liveRegion = LiveRegionMode.Polite },
+        shape = PanelShape,
+        color = AppPalette.Cream,
+        contentColor = AppPalette.Navy,
+        border = BorderStroke(1.dp, AppPalette.Wine),
+        shadowElevation = 4.dp,
+    ) {
+        Box(Modifier.padding(horizontal = 24.dp, vertical = 8.dp)) {
+            if (warning) {
+                Text("警告", Modifier.align(Alignment.TopStart), fontSize = 12.sp, lineHeight = 16.sp)
+            }
+            Text(
+                if (warning) message.removePrefix(BalanceWarningPrefix) else message,
+                Modifier.align(Alignment.CenterStart).padding(top = if (warning) 16.dp else 0.dp),
+                fontSize = 19.sp,
+                lineHeight = 24.sp,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+    }
+}
 
 @Composable
 private fun Notice(message: String, urgent: Boolean) {
@@ -381,6 +421,8 @@ private fun Notice(message: String, urgent: Boolean) {
 
 private fun percent(value: Double) = "${(value * 100).roundToInt()}%"
 
-internal fun BalanceWarning.message() = "発話の偏り  ·  ${detail()}"
+private const val BalanceWarningPrefix = "発話の偏り  ·  "
+
+internal fun BalanceWarning.message() = BalanceWarningPrefix + detail()
 
 internal fun BalanceWarning.detail() = "${speakerName(speaker)}が${percent(share)}を占めています。"
