@@ -6,16 +6,6 @@ import {
 } from './analysis.mjs';
 import { openSpeechmatics, SELF_LABEL } from './speechmatics.mjs';
 import { Relay } from './relay.mjs';
-// backend/.env を読み込む
-const envPath = fileURLToPath(new URL('./.env', import.meta.url));
-
-try {
-    process.loadEnvFile(envPath);
-} catch (error) {
-    if (error.code !== 'ENOENT') {
-        throw error;
-    }
-}
 
 const MAX_BYTES = MAX_SECONDS * BYTES_PER_SECOND;
 const MAX_SESSIONS = 8;
@@ -81,7 +71,7 @@ export function createBackend({ analyzeAudio, streamAudio, relayEnabled = true }
         for (const [id, session] of sessions) {
             if (!session.running && session.lastSeen <= cutoff) {
                 session.stream?.close();
-                session.relay?.stop().catch(() => {});
+                session.relay?.stop().catch(() => { });
                 sessions.delete(id);
             }
         }
@@ -111,16 +101,22 @@ export function createBackend({ analyzeAudio, streamAudio, relayEnabled = true }
                     session.analyzedBytes = Math.max(session.analyzedBytes, Math.min(session.bytes, Math.round(end * BYTES_PER_SECOND)));
                 }
             },
-            complete(voiceProfile) {
+            async complete(voiceProfile) {
                 session.partialTranscript = '';
                 session.partialIsSelf = false;
                 session.voiceProfile = voiceProfile;
                 session.analyzedBytes = session.bytes;
-                session.status = 'complete';
 
-                session.relay?.stop().catch(error => {
-                    console.log(`   [Gemini終了エラー] ${error.name} ${error.message}`);
-                });
+                // 最後の発言への Gemini 回答が aiAnswer に反映されてから完了にする
+                if (session.relay) {
+                    try {
+                        await session.relay.stop();
+                    } catch (error) {
+                        console.log(`   [Gemini終了エラー] ${error.name} ${error.message}`);
+                    }
+                }
+
+                session.status = 'complete';
             },
             warning(message) { session.error = message; },
             error(message) {
@@ -128,7 +124,7 @@ export function createBackend({ analyzeAudio, streamAudio, relayEnabled = true }
                 session.partialIsSelf = false;
                 session.error = message;
                 session.status = 'failed';
-                session.relay?.stop().catch(() => {});
+                session.relay?.stop().catch(() => { });
             },
         }, { enroll: session.mode === 'enroll', identifiers });
     }
@@ -293,13 +289,20 @@ export function createBackend({ analyzeAudio, streamAudio, relayEnabled = true }
         clearInterval(cleanup);
         for (const session of sessions.values()) {
             session.stream?.close();
-            session.relay?.stop().catch(() => {});
+            session.relay?.stop().catch(() => { });
         }
     });
     return server;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+    // ルートの .env を読み込む（単体実行時のみ。テスト時は import されても読み込まない）
+    try {
+        process.loadEnvFile(fileURLToPath(new URL('../.env', import.meta.url)));
+    } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+    }
+
     const apiKey = process.env.OPENAI_API_KEY?.trim();
     const speechmaticsKey = process.env.SPEECHMATICS_API_KEY?.trim();
     const host = process.env.HOST || '127.0.0.1';
