@@ -111,8 +111,7 @@ class LiveChannel {
         const connecting = ai.live.connect({
             model: this.config.model,
             config: {
-                responseModalities: [Modality.AUDIO],
-                outputAudioTranscription: {},
+                responseModalities: [Modality.TEXT],
                 systemInstruction: SYSTEM_PROMPT,
             },
             callbacks: {
@@ -157,8 +156,10 @@ class LiveChannel {
         const sc = message.serverContent;
         if (!sc) return;
         
-        if (typeof sc.outputTranscription?.text === 'string') {
-            this.buf.push(sc.outputTranscription.text);
+        if (sc.modelTurn?.parts) {
+            for (const part of sc.modelTurn.parts) {
+                if (typeof part.text === 'string') this.buf.push(part.text);
+            }
         }
         
         if (sc.turnComplete && this.waiter) {
