@@ -211,7 +211,7 @@ private fun HistoryDetailScreen(log: ConversationLog, onBack: () -> Unit) {
                     Text("要約", style = MaterialTheme.typography.titleMedium)
                     Text(log.result.summary ?: "要約はありません。")
                 }
-                ConversationFeedback(log.result, waiting = false)
+                ConversationFeedback(log.feedback, waiting = false)
                 ConversationTranscript(log.result, live = false)
             }
         }
@@ -301,7 +301,7 @@ private fun RecordingScreen(state: SessionUiState, onStop: () -> Unit) {
                     Text(it.format(ConversationDate), fontSize = 19.sp, lineHeight = 23.sp)
                 }
                 SpeechBalance(state.result?.speakers.orEmpty())
-                ConversationFeedback(state.result, waiting = true)
+                ConversationFeedback(state.feedback, waiting = true)
                 state.result?.let { ConversationTranscript(it, live = true) }
             }
         }
@@ -355,9 +355,7 @@ private fun SpeechBalance(speakers: List<Speaker>) {
 internal fun speakerName(id: Int) = if (id == 0) "自分" else "話者$id"
 
 @Composable
-private fun ConversationFeedback(result: SessionResult?, waiting: Boolean) {
-    val feedback = (listOfNotNull(result?.aiAnswer) +
-        (result?.feedback ?: listOfNotNull(result?.warning?.message()))).distinct()
+private fun ConversationFeedback(feedback: List<String>, waiting: Boolean) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("フィードバック", style = MaterialTheme.typography.titleMedium)
         if (feedback.isEmpty()) {

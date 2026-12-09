@@ -35,14 +35,27 @@ internal data class SessionUiState(
     val mode: CaptureMode = CaptureMode.Microphone,
     val phase: Phase = Phase.Idle,
     val result: SessionResult? = null,
+    val feedback: List<String> = emptyList(),
     val error: String? = null,
     val voiceRegistered: Boolean = false,
     val enrolling: Boolean = false,
     val startedAt: LocalDateTime? = null,
     val history: List<ConversationLog> = emptyList(),
-)
+) {
+    fun withResult(next: SessionResult): SessionUiState {
+        val previous = result?.takeIf { it.id == next.id }
+        val retained = if (previous == null) emptyList() else feedback
+        val newWarning = next.warning?.takeUnless { it.speaker == previous?.warning?.speaker }
+        val incoming = listOfNotNull(next.aiAnswer) + (next.feedback ?: listOfNotNull(newWarning?.message()))
+        return copy(result = next, feedback = (retained + incoming).distinct())
+    }
+}
 
-internal data class ConversationLog(val startedAt: LocalDateTime, val result: SessionResult)
+internal data class ConversationLog(
+    val startedAt: LocalDateTime,
+    val result: SessionResult,
+    val feedback: List<String>,
+)
 
 internal class SessionViewModel(application: Application) : AndroidViewModel(application) {
     private val notifications = FeedbackNotifications(application)
@@ -98,7 +111,8 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
         stopping = stop
         val startedAt = LocalDateTime.now()
         mutableState.value = initial.copy(
-            phase = Phase.Connecting, result = null, error = null, enrolling = enroll, startedAt = startedAt,
+            phase = Phase.Connecting, result = null, feedback = emptyList(), error = null,
+            enrolling = enroll, startedAt = startedAt,
         )
         scope.launch {
             try {
@@ -107,18 +121,18 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
                 val session = client.start(mode, voiceProfile)
                 preferences.edit().putString("server", initial.server.trim()).apply()
                 if (!stop.get()) {
-                    mutableState.update { it.copy(phase = Phase.Recording, result = session) }
+                    mutableState.update { it.withResult(session).copy(phase = Phase.Recording) }
                     streamAudio(client, session, mode, stop)
                 }
                 mutableState.update { it.copy(phase = Phase.Finishing) }
                 var result = client.finish(session.id)
-                mutableState.update { it.copy(result = result) }
+                mutableState.update { it.withResult(result) }
                 val deadline = SystemClock.elapsedRealtime() + 250_000
                 while (result.status == "processing") {
                     check(SystemClock.elapsedRealtime() < deadline) { "最終解析の応答が時間内に届きませんでした。" }
                     delay(1_000)
                     result = client.status(session.id)
-                    mutableState.update { it.copy(result = result) }
+                    mutableState.update { it.withResult(result) }
                 }
                 if (result.status != "complete") error(result.error ?: "最終解析を完了できませんでした。")
                 if (enroll) {
@@ -128,7 +142,7 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
                 val completed = result
                 mutableState.update {
                     val history = if (!enroll && completed.receivedSeconds > 0) {
-                        listOf(ConversationLog(startedAt, completed)) + it.history
+                        listOf(ConversationLog(startedAt, completed, it.feedback)) + it.history
                     } else {
                         it.history
                     }
@@ -176,7 +190,7 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
         var notifiedSpeaker: Int? = null
         for (chunk in pending) {
             val result = client.send(session.id, sequence++, chunk)
-            mutableState.update { it.copy(result = result) }
+            mutableState.update { it.withResult(result) }
             check(result.status != "failed") { result.error ?: "文字起こしが中断されました。" }
             if (mode != CaptureMode.Enroll && !stop.get()) {
                 val warning = result.warning
