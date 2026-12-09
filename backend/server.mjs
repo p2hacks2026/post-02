@@ -19,6 +19,20 @@ class RequestError extends Error {
     }
 }
 
+export function getBackendMode({ speechmaticsKey, geminiKey, openAIKey }) {
+    if (speechmaticsKey) {
+        return geminiKey ? 'Speechmatics Realtime / Gemini Live' : 'Speechmatics Realtime (Gemini無効)';
+    }
+    return openAIKey ? 'OpenAI / デモ' : 'デモのみ';
+}
+
+function stopRelay(relay) {
+    relay?.stop().catch(error => {
+        const message = error instanceof Error ? `${error.name} ${error.message}` : String(error);
+        console.error(`[Gemini終了エラー] ${message}`);
+    });
+}
+
 function readState(session) {
     return {
         id: session.id,
@@ -71,7 +85,7 @@ export function createBackend({ analyzeAudio, streamAudio, relayEnabled = true }
         for (const [id, session] of sessions) {
             if (!session.running && session.lastSeen <= cutoff) {
                 session.stream?.close();
-                session.relay?.stop().catch(() => { });
+                stopRelay(session.relay);
                 sessions.delete(id);
             }
         }
@@ -84,7 +98,7 @@ export function createBackend({ analyzeAudio, streamAudio, relayEnabled = true }
                 session.partialTranscript = text;
                 session.partialIsSelf = Boolean(identifiers && speaker === SELF_LABEL);
             },
-            final(segments, end) {
+            final(segments, end, relayLines) {
                 session.partialTranscript = '';
                 session.partialIsSelf = false;
                 if (session.mode !== 'enroll') {
@@ -92,9 +106,9 @@ export function createBackend({ analyzeAudio, streamAudio, relayEnabled = true }
                     session.analysis = summarize(words, session.bytes / BYTES_PER_SECOND, identifiers ? SELF_LABEL : undefined);
                 };
                 if (session.relay) {
-                    for (const segment of segments) {
-                        if (segment.speaker === SELF_LABEL) continue;
-                        session.relay.onLine(segment.speaker, segment.text);
+                    for (const line of relayLines) {
+                        if (line.speaker === SELF_LABEL) continue;
+                        session.relay.onLine(line.speaker, line.text);
                     }
                 }
                 if (Number.isFinite(end)) {
@@ -124,7 +138,7 @@ export function createBackend({ analyzeAudio, streamAudio, relayEnabled = true }
                 session.partialIsSelf = false;
                 session.error = message;
                 session.status = 'failed';
-                session.relay?.stop().catch(() => { });
+                stopRelay(session.relay);
             },
         }, { enroll: session.mode === 'enroll', identifiers });
     }
@@ -189,7 +203,7 @@ export function createBackend({ analyzeAudio, streamAudio, relayEnabled = true }
                 const removable = [...sessions.values()].find(session => ['complete', 'failed'].includes(session.status));
                 if (removable) {
                     removable.stream?.close();
-                    removable.relay?.stop().catch(() => { });
+                    stopRelay(removable.relay);
                     sessions.delete(removable.id);
                 }
             }
@@ -289,7 +303,7 @@ export function createBackend({ analyzeAudio, streamAudio, relayEnabled = true }
         clearInterval(cleanup);
         for (const session of sessions.values()) {
             session.stream?.close();
-            session.relay?.stop().catch(() => { });
+            stopRelay(session.relay);
         }
     });
     return server;
@@ -305,12 +319,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
 
     const apiKey = process.env.OPENAI_API_KEY?.trim();
     const speechmaticsKey = process.env.SPEECHMATICS_API_KEY?.trim();
+    const geminiKey = process.env.AI_API_KEY?.trim();
     const host = process.env.HOST || '127.0.0.1';
     const port = Number(process.env.PORT || 8765);
     const analyzeAudio = apiKey ? pcm => transcribe(pcm, apiKey) : undefined;
     const streamAudio = speechmaticsKey
         ? (callbacks, options) => openSpeechmatics(speechmaticsKey, callbacks, WebSocket, options) : undefined;
-    const mode = speechmaticsKey ? 'Speechmatics Realtime / Gemini Live' : apiKey ? 'OpenAI / デモ' : 'デモのみ';
+    const mode = getBackendMode({ speechmaticsKey, geminiKey, openAIKey: apiKey });
     createBackend({ analyzeAudio, streamAudio }).listen(port, host, () => {
         console.log(`CommunicationAssistant: http://${host}:${port} (${mode})`);
     });

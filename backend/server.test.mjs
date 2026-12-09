@@ -3,14 +3,67 @@ import { once } from 'node:events';
 import test from 'node:test';
 import { setTimeout as pause } from 'node:timers/promises';
 import { BYTES_PER_SECOND, summarize, wav } from './analysis.mjs';
-import { createBackend } from './server.mjs';
+import { Relay } from './relay.mjs';
+import { createBackend, getBackendMode } from './server.mjs';
 import { openSpeechmatics } from './speechmatics.mjs';
+
+test('retries a failed Gemini send and drains the queued utterance before stopping', async t => {
+    let calls = 0;
+    let completeRetry;
+    const answers = [];
+    const errorLogs = [];
+    t.mock.method(console, 'log', () => {});
+    t.mock.method(console, 'error', (...args) => errorLogs.push(args.join(' ')));
+    const liveChannel = {
+        async connect() {},
+        async ask(text) {
+            calls++;
+            assert.equal(text, 'S1: こんにちは');
+            if (calls === 1) throw new Error('temporary failure');
+            return new Promise(resolve => { completeRetry = resolve; });
+        },
+        close() {},
+    };
+    const relay = new Relay({
+        apiKey: 'test-key',
+        liveChannel,
+        onAnswer: answer => answers.push(answer),
+    });
+
+    await relay.start();
+    relay.onLine('S1', 'こんにちは');
+    for (let attempt = 0; calls < 2 && attempt < 150; attempt++) await pause(10);
+    assert.equal(calls, 2, 'the failed utterance should be retried');
+    assert.match(errorLogs[0], /Gemini送信失敗.*temporary failure.*再試行/);
+
+    let stopped = false;
+    const stopping = relay.stop().then(() => { stopped = true; });
+    await pause(20);
+    assert.equal(stopped, false, 'stop should wait for the in-flight retry');
+
+    completeRetry('回答');
+    await stopping;
+    assert.deepEqual(answers, ['回答']);
+});
+
+test('describes Gemini as active only when both realtime API keys are configured', () => {
+    assert.equal(getBackendMode({
+        speechmaticsKey: 'speechmatics-key', geminiKey: 'gemini-key', openAIKey: undefined,
+    }), 'Speechmatics Realtime / Gemini Live');
+    assert.equal(getBackendMode({
+        speechmaticsKey: 'speechmatics-key', geminiKey: undefined, openAIKey: undefined,
+    }), 'Speechmatics Realtime (Gemini無効)');
+    assert.equal(getBackendMode({
+        speechmaticsKey: undefined, geminiKey: 'gemini-key', openAIKey: undefined,
+    }), 'デモのみ');
+});
 
 test('streams partial and final Japanese transcripts to Android before recording stops', async t => {
     const word = (speaker, content, start_time, end_time) => ({
         type: 'word', start_time, end_time, alternatives: [{ speaker, content }],
     });
     let upstream;
+    const relayLines = [];
     class MockSocket extends EventTarget {
         readyState = WebSocket.OPEN;
         bufferedAmount = 0;
@@ -26,7 +79,13 @@ test('streams partial and final Japanese transcripts to Android before recording
         close() { this.dispatchEvent(new Event('close')); }
     }
     const request = await startServer(t, {
-        streamAudio: callbacks => openSpeechmatics('test-key', callbacks, MockSocket),
+        streamAudio: callbacks => openSpeechmatics('test-key', {
+            ...callbacks,
+            final(segments, end, lines) {
+                relayLines.push(...lines);
+                callbacks.final(segments, end, lines);
+            },
+        }, MockSocket),
     });
     const { data } = await request('POST', '/sessions?mode=microphone');
     assert.equal(data.realtime, true);
@@ -55,6 +114,7 @@ test('streams partial and final Japanese transcripts to Android before recording
         message: 'AddTranscript', metadata: { end_time: 0.25 },
         results: [word('S1', 'こんにちは', 0, 0.25)],
     });
+    assert.deepEqual(relayLines, [{ speaker: 'S1', text: 'こんにちは' }]);
     const firstLine = (await request('GET', path)).data.segments[0];
     upstream.receive({ message: 'AddPartialTranscript', metadata: { transcript: '皆さん' } });
     assert.equal((await request('GET', path)).data.partialTranscript, 'こんにちは皆さん');
@@ -62,6 +122,10 @@ test('streams partial and final Japanese transcripts to Android before recording
         message: 'AddTranscript', metadata: { end_time: 0.5 },
         results: [word('S1', '皆さん', 0.375, 0.5)],
     });
+    assert.deepEqual(relayLines, [
+        { speaker: 'S1', text: 'こんにちは' },
+        { speaker: 'S1', text: '皆さん' },
+    ]);
     const continued = (await request('GET', path)).data;
     assert.deepEqual(continued.segments, [{ ...firstLine, text: 'こんにちは皆さん' }]);
     upstream.receive({
@@ -72,6 +136,10 @@ test('streams partial and final Japanese transcripts to Android before recording
             word('S2', '続けます', 1, 1.125),
         ],
     });
+    assert.deepEqual(relayLines.slice(2), [
+        { speaker: 'S2', text: 'はい。' },
+        { speaker: 'S2', text: '続けます' },
+    ]);
     const confirmed = (await request('GET', path)).data;
     assert.equal(confirmed.status, 'recording');
     assert.equal(confirmed.partialTranscript, '');
@@ -90,7 +158,7 @@ test('streams partial and final Japanese transcripts to Android before recording
 });
 
 async function startServer(t, options) {
-    const server = createBackend(options).listen(0, '127.0.0.1');
+    const server = createBackend({ relayEnabled: false, ...options }).listen(0, '127.0.0.1');
     await once(server, 'listening');
     t.after(() => new Promise(resolve => server.close(resolve)));
     const root = `http://127.0.0.1:${server.address().port}`;
