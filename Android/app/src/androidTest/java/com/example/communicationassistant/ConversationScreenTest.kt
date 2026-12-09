@@ -68,7 +68,9 @@ class ConversationScreenTest {
         )
         compose.setContent {
             ConversationScreen(
-                state = SessionUiState(server = DEPLOYED_SERVER_URL, phase = Phase.Recording, result = result),
+                state = SessionUiState(server = DEPLOYED_SERVER_URL, phase = Phase.Recording)
+                    .withResult(result)
+                    .withResult(result.copy(aiAnswer = null)),
                 changeServer = {},
                 changeMode = {},
                 start = {},
