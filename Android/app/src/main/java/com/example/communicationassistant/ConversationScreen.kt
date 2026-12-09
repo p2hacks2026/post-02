@@ -5,13 +5,11 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -19,57 +17,82 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.communicationassistant.palette.AppPalette
+import com.example.communicationassistant.palette.recordingTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlinx.coroutines.launch
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+private val DisplayFont = FontFamily(Font(R.font.nikumaru))
+private val LabelFont = FontFamily(Font(R.font.corporate_logo_medium, FontWeight.Medium))
 private val PanelShape = RoundedCornerShape(20.dp)
+private val EndingSheetShape = RoundedCornerShape(topStart = 40.dp, topEnd = 40.dp)
 private val ConversationDate = DateTimeFormatter.ofPattern("yyyy / MM / dd  HH:mm", Locale.ROOT)
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ConversationScreen(
     state: SessionUiState,
-    changeServer: (String) -> Unit,
-    changeMode: (CaptureMode) -> Unit,
     start: (Boolean) -> Unit,
     stop: () -> Unit,
     deleteVoiceProfile: () -> Unit,
-    sendDummyNotification: (() -> Unit)?,
 ) {
     var selectedLogId by rememberSaveable { mutableStateOf<String?>(null) }
-    var showSettings by rememberSaveable { mutableStateOf(false) }
+    var reviewedSessionId by rememberSaveable { mutableStateOf<String?>(null) }
+    var showVoiceProfile by rememberSaveable { mutableStateOf(false) }
     val active = state.phase.busy
     val recording = active && !state.enrolling
-    val selectedLog = state.history.firstOrNull { it.result.id == selectedLogId }
+    val completedResult = state.result?.takeIf {
+        state.phase == Phase.Complete && !state.enrolling && it.id != reviewedSessionId
+    }
+    val reviewId = completedResult?.id ?: selectedLogId
+    val reviewLog = state.history.firstOrNull { it.result.id == reviewId }
+    val reviewResult = completedResult ?: reviewLog?.result
+    val closeReview: () -> Unit = {
+        completedResult?.let { reviewedSessionId = it.id }
+        selectedLogId = null
+    }
     val homeScroll = rememberScrollState()
     val error = state.error ?: state.result?.error
 
-    BackHandler(!recording && selectedLog != null) { selectedLogId = null }
+    BackHandler(enabled = !recording && reviewResult != null, onBack = closeReview)
 
-    Scaffold { insets ->
+    Scaffold(containerColor = AppPalette.Cream, contentColor = AppPalette.Navy) { insets ->
         Box(Modifier.fillMaxSize().padding(insets)) {
             if (recording) {
                 RecordingScreen(state, onStop = stop)
-            } else if (selectedLog != null) {
-                HistoryDetailScreen(selectedLog, onBack = { selectedLogId = null })
+            } else if (reviewResult != null) {
+                key(reviewResult.id) {
+                    HistoryDetailScreen(
+                        title = reviewLog?.startedAt?.format(ConversationDate) ?: "会話の振り返り",
+                        result = reviewResult,
+                        feedback = if (completedResult != null) state.feedback else reviewLog?.feedback.orEmpty(),
+                        onBack = closeReview,
+                    )
+                }
             } else {
                 Column(
                     Modifier.widthIn(max = 520.dp).fillMaxSize()
-                        .align(Alignment.TopCenter),
+                        .align(Alignment.TopCenter).padding(top = 38.dp),
                 ) {
                     val title = when (state.phase) {
                         Phase.Connecting -> "接続中"
@@ -83,19 +106,19 @@ internal fun ConversationScreen(
                         onClick = { if (active) stop() else start(false) },
                         enabled = state.phase != Phase.Finishing,
                         active = active,
-                        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 30.dp),
+                        showStartSymbol = !active,
+                        modifier = Modifier.padding(horizontal = 14.dp),
                     )
                     Column(
-                        Modifier.fillMaxWidth().weight(1f).verticalScroll(homeScroll)
+                        Modifier.fillMaxWidth().weight(1f).persistentVerticalScroll(homeScroll, endInset = 19.dp)
                             .padding(horizontal = 39.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(28.dp))
                         if (active && state.enrolling) {
                             Text("静かな場所で一人で約20秒話してください。")
                         } else if (!active) {
-                            Text("過去の会話", fontSize = 19.sp, lineHeight = 23.sp)
-                            Spacer(Modifier.height(7.dp))
+                            Text("過去の会話", fontSize = 19.sp, fontFamily = DisplayFont)
                             if (error != null) Notice(error, urgent = true)
                             if (state.enrolling && state.phase == Phase.Complete) {
                                 Notice("自分の声を登録しました", urgent = false)
@@ -109,12 +132,7 @@ internal fun ConversationScreen(
                                     onClick = { selectedLogId = log.result.id },
                                 )
                             }
-                            TextButton(onClick = { showSettings = true }) { Text("接続設定") }
-                            if (sendDummyNotification != null) {
-                                OutlinedButton(onClick = sendDummyNotification) {
-                                    Text("ダミー通知を送信")
-                                }
-                            }
+                            TextButton(onClick = { showVoiceProfile = true }) { Text("自分の声") }
                         }
                         Spacer(Modifier.height(8.dp))
                     }
@@ -123,47 +141,29 @@ internal fun ConversationScreen(
         }
     }
 
-    if (showSettings) {
-        val demo = state.mode == CaptureMode.Demo
+    if (showVoiceProfile) {
         AlertDialog(
-            onDismissRequest = { showSettings = false },
-            title = { Text("接続設定") },
+            onDismissRequest = { showVoiceProfile = false },
+            title = { Text("自分の声") },
             text = {
                 Column(
-                    Modifier.verticalScroll(rememberScrollState()),
+                    Modifier.persistentVerticalScroll(rememberScrollState(), endInset = 0.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    OutlinedTextField(
-                        state.server, changeServer,
-                        label = { Text("サーバーURL") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        FilterChip(demo, { changeMode(CaptureMode.Demo) }, { Text("デモ") })
-                        FilterChip(!demo, { changeMode(CaptureMode.Microphone) }, { Text("マイク") })
+                    Text(if (state.voiceRegistered) "登録済み" else "未登録")
+                    Text("静かな場所で、録音開始後に一人で約20秒話してください。")
+                    OutlinedButton(onClick = {
+                        showVoiceProfile = false
+                        start(true)
+                    }) {
+                        Text(if (state.voiceRegistered) "自分の声を再登録" else "自分の声を登録")
                     }
-                    Text(
-                        if (demo) "マイクを使わず、会話サンプルを解析します。"
-                        else "録音中の音声をサーバー経由で文字起こしサービスに送信します。",
-                    )
-                    if (!demo) {
-                        Text(if (state.voiceRegistered) "自分の声を登録済み" else "自分の声は未登録")
-                        Text("静かな場所で、録音開始後に一人で約20秒話してください。")
-                        OutlinedButton(onClick = {
-                            showSettings = false
-                            start(true)
-                        }) {
-                            Text(if (state.voiceRegistered) "自分の声を再登録" else "自分の声を登録")
-                        }
-                        if (state.voiceRegistered) {
-                            TextButton(onClick = deleteVoiceProfile) { Text("登録を削除") }
-                        }
+                    if (state.voiceRegistered) {
+                        TextButton(onClick = deleteVoiceProfile) { Text("登録を削除") }
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { showSettings = false }) { Text("閉じる") } },
+            confirmButton = { TextButton(onClick = { showVoiceProfile = false }) { Text("閉じる") } },
         )
     }
 }
@@ -173,66 +173,71 @@ private fun ConversationCard(
     title: String,
     onClick: () -> Unit,
 ) {
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 88.dp).clip(PanelShape)
-            .background(AppPalette.Cream).border(1.dp, AppPalette.Coral, PanelShape)
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(start = 33.dp, end = 22.dp, top = 12.dp, bottom = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    Surface(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 88.dp),
+        shape = PanelShape,
+        color = AppPalette.Cream,
+        contentColor = AppPalette.Navy,
+        border = BorderStroke(1.dp, AppPalette.Coral),
+        shadowElevation = 4.dp,
     ) {
-        Text(title, Modifier.weight(1f), fontSize = 19.sp, lineHeight = 23.sp)
-        Triangle(90f)
+        Box(Modifier.padding(horizontal = 26.dp, vertical = 12.dp), contentAlignment = Alignment.CenterStart) {
+            Text(title, fontSize = 19.sp, lineHeight = 23.sp, fontFamily = DisplayFont)
+        }
     }
 }
 
 @Composable
-private fun HistoryDetailScreen(log: ConversationLog, onBack: () -> Unit) {
+private fun HistoryDetailScreen(
+    title: String,
+    result: SessionResult,
+    feedback: List<String>,
+    onBack: () -> Unit,
+) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
             Modifier.widthIn(max = 520.dp).fillMaxSize()
-                .padding(horizontal = 39.dp, vertical = 24.dp),
+                .padding(top = 38.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            ConversationHeader(log.startedAt.format(ConversationDate), onBack)
+            ConversationHeader(title, onBack, Modifier.padding(horizontal = 39.dp))
             Column(
-                Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
-                    .padding(bottom = 8.dp),
+                Modifier.fillMaxWidth().weight(1f).persistentVerticalScroll(rememberScrollState(), endInset = 19.dp)
+                    .padding(start = 39.dp, end = 39.dp, bottom = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(24.dp),
             ) {
-                SpeechBalance(log.result.speakers)
+                SpeechBalance(result.speakers, reviewing = true, modifier = Modifier.padding(horizontal = 19.dp))
                 Column(
                     Modifier.padding(horizontal = 19.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Text("要約", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Text(log.result.summary ?: "要約はありません。", style = MaterialTheme.typography.bodyLarge)
+                    Text("要約", style = MaterialTheme.typography.titleMedium, fontFamily = DisplayFont)
+                    Text(result.summary ?: "要約はありません。", style = MaterialTheme.typography.bodyLarge, fontFamily = LabelFont)
                 }
-                ConversationFeedback(log.result, waiting = false)
+                ConversationFeedback(feedback, waiting = false)
             }
         }
     }
 }
 
 @Composable
-private fun Triangle(rotation: Float) {
+private fun HistoryArrow() {
     Image(
-        painterResource(R.drawable.figma_triangle),
+        painterResource(R.drawable.history_arrow),
         contentDescription = null,
-        colorFilter = ColorFilter.tint(AppPalette.Wine),
-        modifier = Modifier.size(width = 24.dp, height = 21.dp).rotate(rotation),
+        modifier = Modifier.size(width = 19.dp, height = 14.73.dp).rotate(180f),
     )
 }
 
 @Composable
-private fun ConversationHeader(title: String, onBack: () -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onBack, modifier = Modifier.semantics {
-            contentDescription = "ホームに戻る"
-        }) {
-            Triangle(-90f)
-        }
-        Text(title, fontSize = 19.sp, lineHeight = 23.sp, fontWeight = FontWeight.Bold)
+private fun ConversationHeader(title: String, onBack: () -> Unit, modifier: Modifier = Modifier) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        IconButton(
+            onClick = onBack,
+            modifier = Modifier.size(40.dp).semantics { contentDescription = "ホームに戻る" },
+        ) { HistoryArrow() }
+        Text(title, fontSize = 19.sp, lineHeight = 23.sp, fontFamily = DisplayFont)
     }
 }
 
@@ -244,8 +249,19 @@ private fun ConversationButton(
     enabled: Boolean,
     active: Boolean,
     modifier: Modifier = Modifier,
-    showStopSymbol: Boolean = false,
+    showStartSymbol: Boolean = false,
+    elapsed: String? = null,
 ) {
+    if (showStartSymbol) {
+        Image(
+            painterResource(R.drawable.phone_start),
+            contentDescription = title,
+            modifier = modifier.fillMaxWidth().aspectRatio(384.4f / 138.4f)
+                .clickable(role = Role.Button, onClick = onClick),
+        )
+        return
+    }
+
     Surface(
         onClick = onClick,
         enabled = enabled,
@@ -254,16 +270,18 @@ private fun ConversationButton(
         shape = RoundedCornerShape(75.dp),
         shadowElevation = 4.dp,
         modifier = modifier.fillMaxWidth().heightIn(min = 127.dp)
-            .semantics { liveRegion = LiveRegionMode.Polite },
+            .semantics {
+                if (elapsed != null) contentDescription = title else liveRegion = LiveRegionMode.Polite
+            },
     ) {
         Column(
             Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
         ) {
-            if (showStopSymbol) {
+            if (elapsed != null) {
                 Box(Modifier.size(50.dp).background(AppPalette.Coral))
-                Text(title, fontSize = 16.sp, lineHeight = 20.sp, fontWeight = FontWeight.Bold)
+                Text(elapsed, fontSize = 16.sp, lineHeight = 20.sp, fontFamily = DisplayFont)
             } else {
                 Text(title, fontSize = 31.sp, lineHeight = 38.sp)
             }
@@ -276,6 +294,7 @@ private fun ConversationButton(
 private fun RecordingScreen(state: SessionUiState, onStop: () -> Unit) {
     var confirmStop by rememberSaveable { mutableStateOf(false) }
     val canStop = state.phase != Phase.Finishing
+    val elapsed = recordingTime(state.recordingStartedAtMillis)
     val phaseText = when (state.phase) {
         Phase.Connecting -> "接続中"
         Phase.Finishing -> "集計中"
@@ -286,79 +305,205 @@ private fun RecordingScreen(state: SessionUiState, onStop: () -> Unit) {
 
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
-            Modifier.widthIn(max = 520.dp).fillMaxSize(),
+            Modifier.widthIn(max = 520.dp).fillMaxSize().padding(top = 38.dp),
         ) {
             ConversationButton(
                 title = phaseText,
-                hint = "タップで会話終了".takeIf { state.phase == Phase.Recording },
+                hint = null,
                 onClick = { confirmStop = true },
                 enabled = canStop,
                 active = true,
-                showStopSymbol = state.phase == Phase.Recording,
-                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 30.dp),
+                elapsed = if (state.phase == Phase.Recording) elapsed ?: "0:00" else null,
+                modifier = Modifier.padding(horizontal = 20.dp),
             )
             Column(
-                Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
+                Modifier.weight(1f).fillMaxWidth().persistentVerticalScroll(rememberScrollState(), endInset = 19.dp)
                     .padding(horizontal = 39.dp, vertical = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                state.startedAt?.let {
-                    Text(it.format(ConversationDate), fontSize = 19.sp, lineHeight = 23.sp)
-                }
                 SpeechBalance(state.result?.speakers.orEmpty())
-                ConversationFeedback(state.result, waiting = true)
+                TranscriptPanel(state.result)
+                ConversationFeedback(state.feedback, waiting = true)
             }
         }
     }
 
     if (confirmStop && canStop) {
-        AlertDialog(
-            onDismissRequest = { confirmStop = false },
-            title = { Text("会話を終了しますか？") },
-            dismissButton = { TextButton(onClick = { confirmStop = false }) { Text("続ける") } },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmStop = false
-                    onStop()
-                }) { Text("終了する") }
+        EndConversationSheet(
+            onContinue = { confirmStop = false },
+            onFinish = {
+                confirmStop = false
+                onStop()
             },
         )
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SpeechBalance(speakers: List<Speaker>) {
+private fun EndConversationSheet(onContinue: () -> Unit, onFinish: () -> Unit) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scope = rememberCoroutineScope()
+    var closing by remember { mutableStateOf(false) }
+    val sheetHeight = LocalConfiguration.current.screenHeightDp.dp * 0.625f
+    val buttonShape = RoundedCornerShape(75.dp)
+
+    fun close(action: () -> Unit) {
+        if (closing) return
+        closing = true
+        scope.launch {
+            sheetState.hide()
+            action()
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = { if (!closing) onContinue() },
+        sheetState = sheetState,
+        sheetGesturesEnabled = false,
+        shape = EndingSheetShape,
+        containerColor = AppPalette.Navy,
+        contentColor = AppPalette.Cream,
+        scrimColor = Color.Black.copy(alpha = 0.25f),
+        properties = ModalBottomSheetProperties(shouldDismissOnClickOutside = false),
+        dragHandle = null,
+    ) {
+        Column(
+            Modifier.fillMaxWidth().heightIn(min = sheetHeight)
+                .persistentVerticalScroll(rememberScrollState(), thumbColor = AppPalette.Cream.copy(alpha = 0.60f))
+                .padding(start = 16.dp, end = 16.dp, top = 56.dp, bottom = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                "録音を終了しますか？",
+                fontSize = 32.sp,
+                lineHeight = 40.sp,
+                fontFamily = DisplayFont,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(124.dp))
+            Button(
+                onClick = { close(onFinish) },
+                enabled = !closing,
+                modifier = Modifier.widthIn(min = 236.dp).heightIn(min = 52.dp),
+                shape = buttonShape,
+                elevation = ButtonDefaults.buttonElevation(defaultElevation = 4.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = AppPalette.Cream,
+                    contentColor = AppPalette.Navy,
+                ),
+            ) { Text("終了する", fontSize = 19.sp, fontFamily = DisplayFont) }
+
+            Spacer(Modifier.height(26.dp))
+            Surface(
+                onClick = { close(onContinue) },
+                enabled = !closing,
+                modifier = Modifier.widthIn(min = 140.dp),
+                shape = buttonShape,
+                color = AppPalette.Navy,
+                contentColor = AppPalette.Cream,
+                border = BorderStroke(1.dp, AppPalette.Cream),
+            ) {
+                Box(
+                    Modifier.heightIn(min = 31.dp).padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) { Text("続ける", fontSize = 13.sp, fontFamily = DisplayFont) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpeechBalance(
+    speakers: List<Speaker>,
+    reviewing: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
     val hasSpeech = speakers.any { it.share > 0 }
     val selfShare = (speakers.firstOrNull { it.id == 0 }?.share ?: 0.0).coerceIn(0.0, 1.0)
     val otherShare = speakers.filter { it.id != 0 }.sumOf { it.share }.coerceIn(0.0, 1.0)
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text("発話割合", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+    val barHeight = if (reviewing) 26.dp else 30.dp
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (reviewing) {
+            Text("会話比率", style = MaterialTheme.typography.titleMedium, fontFamily = DisplayFont)
+        }
         if (hasSpeech) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("自分  ${percent(selfShare)}", color = AppPalette.Wine, fontWeight = FontWeight.Bold)
-                Text("${percent(otherShare)}  相手", color = AppPalette.Navy, fontWeight = FontWeight.Bold)
+                Text("あなた  ${percent(selfShare)}", color = AppPalette.Coral, fontFamily = DisplayFont)
+                Text("${percent(otherShare)}  相手", color = AppPalette.Navy, fontFamily = DisplayFont)
             }
-        }
-        Canvas(
-            Modifier.fillMaxWidth().height(30.dp).clip(PanelShape)
-                .border(1.dp, AppPalette.Wine, PanelShape),
-        ) {
-            drawRect(if (hasSpeech) AppPalette.Peach else AppPalette.Cream)
-            val divider = size.width * selfShare.toFloat()
-            val wave = min(4.dp.toPx(), min(divider, size.width - divider))
-            drawPath(
-                Path().apply {
-                    moveTo(0f, 0f)
-                    lineTo(divider, 0f)
-                    cubicTo(divider + wave, size.height / 3f, divider - wave, size.height * 2f / 3f, divider, size.height)
-                    lineTo(0f, size.height)
-                    close()
-                },
-                AppPalette.Coral,
+            Canvas(
+                Modifier.fillMaxWidth().height(barHeight).clip(PanelShape)
+                    .border(1.dp, AppPalette.Coral, PanelShape)
+                    .semantics { contentDescription = "発話割合" },
+            ) {
+                drawRect(AppPalette.Peach)
+                val divider = size.width * selfShare.toFloat()
+                val wave = min(4.dp.toPx(), min(divider, size.width - divider))
+                drawPath(
+                    Path().apply {
+                        moveTo(0f, 0f)
+                        lineTo(divider, 0f)
+                        cubicTo(divider + wave, size.height / 3f, divider - wave, size.height * 2f / 3f, divider, size.height)
+                        lineTo(0f, size.height)
+                        close()
+                    },
+                    AppPalette.Coral,
+                )
+            }
+        } else {
+            Image(
+                painterResource(R.drawable.speech_balance_empty),
+                contentDescription = "発話割合",
+                modifier = Modifier.fillMaxWidth().height(barHeight),
+                contentScale = ContentScale.FillBounds,
             )
-        }
-        if (!hasSpeech) {
             Text("集計できる発話がまだありません。", style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+}
+
+@Composable
+private fun TranscriptPanel(result: SessionResult?) {
+    val transcript = remember(result?.segments, result?.partialTranscript, result?.partialIsSelf) {
+        buildList {
+            result?.segments?.forEach { segment -> add("${speakerName(segment.speaker)}：${segment.text}") }
+            result?.partialTranscript?.let { partial ->
+                add(if (result.partialIsSelf) "自分：$partial" else partial)
+            }
+        }.joinToString("\n")
+    }
+
+    Column(Modifier.fillMaxWidth()) {
+        Text(
+            "文字起こし",
+            Modifier.padding(start = 8.dp),
+            fontFamily = DisplayFont,
+            fontSize = 16.sp,
+            lineHeight = 19.sp,
+        )
+        Surface(
+            modifier = Modifier.fillMaxWidth().height(129.dp).testTag("liveTranscript"),
+            shape = PanelShape,
+            color = AppPalette.Cream,
+            contentColor = AppPalette.Navy,
+            border = BorderStroke(1.dp, AppPalette.Peach),
+        ) {
+            val scroll = rememberScrollState()
+            Box(Modifier.padding(vertical = 13.dp)) {
+                Column(
+                    Modifier.fillMaxSize().persistentVerticalScroll(
+                        scroll, endInset = 6.dp, thumbWidth = 6.dp, reverseScrolling = true,
+                    ).padding(horizontal = 18.dp),
+                ) {
+                    Text(
+                        transcript.ifEmpty { "文字起こしを待っています。" },
+                        fontFamily = LabelFont,
+                        fontSize = 16.sp,
+                        lineHeight = 22.sp,
+                    )
+                }
+            }
         }
     }
 }
@@ -366,40 +511,61 @@ private fun SpeechBalance(speakers: List<Speaker>) {
 internal fun speakerName(id: Int) = if (id == 0) "自分" else "話者$id"
 
 @Composable
-private fun ConversationFeedback(result: SessionResult?, waiting: Boolean) {
-    val feedback = result?.feedback ?: listOfNotNull(result?.warning?.message())
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        val title = if (waiting) "フィードバック" else "フィードバック（全${feedback.size}件）"
-        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-        if (feedback.isEmpty()) {
-            Text(if (waiting) "フィードバックはまだありません。" else "フィードバックはありません。")
+private fun ConversationFeedback(feedback: List<String>, waiting: Boolean) {
+    Column {
+        Text(
+            if (waiting) "通知" else "通知一覧（全${feedback.size}件）",
+            Modifier.padding(start = if (waiting) 8.dp else 19.dp),
+            style = MaterialTheme.typography.titleMedium,
+            fontFamily = DisplayFont,
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (feedback.isEmpty()) {
+                Text(if (waiting) "通知はまだありません。" else "通知はありません。")
+            }
+            feedback.forEach { FeedbackCard(it) }
         }
-        feedback.forEach { FeedbackCard(it) }
     }
 }
 
 @Composable
 private fun FeedbackCard(message: String) {
-    val warning = message.startsWith(BalanceWarningPrefix)
+    val category = feedbackCategory(message)
+    val background = when (category) {
+        FeedbackCategory.Discrimination -> AppPalette.AlertYellow
+        FeedbackCategory.Glossary -> AppPalette.Navy
+        else -> AppPalette.Cream
+    }
+    val foreground = when (category) {
+        FeedbackCategory.Discrimination -> Color.Black
+        FeedbackCategory.Glossary -> AppPalette.Cream
+        else -> AppPalette.Navy
+    }
+    val outline = when (category) {
+        FeedbackCategory.Discrimination -> BorderStroke(3.dp, Color.Black)
+        FeedbackCategory.Glossary -> null
+        else -> BorderStroke(1.dp, AppPalette.Wine)
+    }
     Surface(
         modifier = Modifier.fillMaxWidth().heightIn(min = 88.dp)
             .semantics { liveRegion = LiveRegionMode.Polite },
         shape = PanelShape,
-        color = AppPalette.Cream,
-        contentColor = AppPalette.Navy,
-        border = BorderStroke(1.dp, AppPalette.Wine),
+        color = background,
+        contentColor = foreground,
+        border = outline,
         shadowElevation = 4.dp,
     ) {
         Box(Modifier.padding(horizontal = 24.dp, vertical = 8.dp)) {
-            if (warning) {
-                Text("警告・発話の偏り", Modifier.align(Alignment.TopStart), fontSize = 12.sp, lineHeight = 16.sp)
+            category?.let {
+                Text(it.label, Modifier.align(Alignment.TopStart), fontSize = 12.sp, lineHeight = 16.sp, fontFamily = LabelFont)
             }
             Text(
-                if (warning) message.removePrefix(BalanceWarningPrefix) else message,
-                Modifier.align(Alignment.CenterStart).padding(top = if (warning) 16.dp else 0.dp),
+                category?.body(message) ?: message,
+                Modifier.align(Alignment.CenterStart).padding(top = if (category != null) 16.dp else 0.dp),
+                fontFamily = if (category == FeedbackCategory.Discrimination) FontFamily.Serif else DisplayFont,
                 fontSize = 19.sp,
                 lineHeight = 24.sp,
-                fontWeight = FontWeight.Bold,
+                fontWeight = if (category == FeedbackCategory.Discrimination) FontWeight.ExtraBold else FontWeight.Normal,
             )
         }
     }
@@ -422,6 +588,20 @@ private fun Notice(message: String, urgent: Boolean) {
 private fun percent(value: Double) = "${(value * 100).roundToInt()}%"
 
 private const val BalanceWarningPrefix = "発話の偏り  ·  "
+
+internal enum class FeedbackCategory(val label: String, val prefixes: List<String>) {
+    Discrimination("差別", listOf("差別：", "差別:", "差別発言：", "差別発言:")),
+    Balance("警告・発話の偏り", listOf(BalanceWarningPrefix)),
+    Glossary("用語解説", listOf("用語解説：", "用語解説:"));
+
+    fun body(message: String): String {
+        val prefix = prefixes.firstOrNull(message::startsWith) ?: return message
+        return message.removePrefix(prefix).trim().ifEmpty { message }
+    }
+}
+
+internal fun feedbackCategory(message: String) =
+    FeedbackCategory.entries.firstOrNull { category -> category.prefixes.any(message::startsWith) }
 
 internal fun BalanceWarning.message() = BalanceWarningPrefix + detail()
 

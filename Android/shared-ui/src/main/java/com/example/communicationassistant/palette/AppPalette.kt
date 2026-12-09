@@ -9,4 +9,5 @@ internal object AppPalette {
     val Peach = Color(0xFFE3AF97)
     val Coral = Color(0xFFD0616B)
     val Wine = Color(0xFFB53B5C)
+    val AlertYellow = Color(0xFFFFC300)
 }

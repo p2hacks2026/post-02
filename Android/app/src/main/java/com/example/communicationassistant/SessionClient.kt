@@ -7,6 +7,10 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
+internal const val DEPLOYED_SERVER_URL = "https://communicationassistant.fly.dev"
+
+internal data class TranscriptSegment(val speaker: Int, val text: String)
+
 internal data class Speaker(val id: Int, val seconds: Double, val turns: Int, val share: Double)
 internal data class BalanceWarning(val speaker: Int, val share: Double)
 internal data class SessionResult(
@@ -21,21 +25,15 @@ internal data class SessionResult(
     val error: String?,
     val realtime: Boolean,
     val voiceProfile: String?,
+    val segments: List<TranscriptSegment> = emptyList(),
+    val partialTranscript: String? = null,
+    val partialIsSelf: Boolean = false,
+    val aiAnswer: String? = null,
 )
 
-internal class SessionClient(server: String) {
-    private val root = try {
-        URI(server.trim()).also {
-            require(it.scheme in setOf("http", "https") && it.host != null &&
-                it.rawUserInfo == null && it.rawQuery == null && it.rawFragment == null &&
-                it.rawPath in setOf("", "/") && it.port in -1..65535 && it.port != 0)
-        }.toString().trimEnd('/')
-    } catch (_: Exception) {
-        throw IllegalArgumentException("サーバーURLを確認してください。例 http://10.0.2.2:8765")
-    }
-
-    suspend fun start(mode: CaptureMode, voiceProfile: String?) = request(
-        "POST", "/sessions?mode=${mode.apiName}",
+internal class SessionClient {
+    suspend fun start(enroll: Boolean, voiceProfile: String?) = request(
+        "POST", "/sessions?mode=${if (enroll) "enroll" else "microphone"}",
         voiceProfile?.let { JSONObject().put("voiceProfile", JSONArray(it)).toString().toByteArray() },
         contentType = "application/json",
     )
@@ -52,7 +50,7 @@ internal class SessionClient(server: String) {
         contentType: String = "application/octet-stream",
     ): SessionResult =
         withContext(Dispatchers.IO) {
-            val connection = URI(root + path).toURL().openConnection() as HttpURLConnection
+            val connection = URI(DEPLOYED_SERVER_URL + path).toURL().openConnection() as HttpURLConnection
             try {
                 connection.requestMethod = method
                 connection.connectTimeout = 5_000
@@ -78,6 +76,9 @@ internal class SessionClient(server: String) {
             }
         }
 
+    private fun JSONObject.optionalText(key: String): String? =
+        (opt(key) as? String)?.trim()?.takeIf(String::isNotEmpty)
+
     private fun parseResult(json: JSONObject): SessionResult {
         val speakers = json.getJSONArray("speakers")
         return SessionResult(
@@ -100,6 +101,17 @@ internal class SessionClient(server: String) {
             error = if (json.isNull("error")) null else json.getString("error"),
             realtime = json.optBoolean("realtime"),
             voiceProfile = json.optJSONArray("voiceProfile")?.toString(),
+            segments = json.optJSONArray("segments")?.let { entries ->
+                (0 until entries.length()).mapNotNull { index ->
+                    val segment = entries.optJSONObject(index) ?: return@mapNotNull null
+                    val text = segment.optionalText("text") ?: return@mapNotNull null
+                    val speaker = segment.optInt("speaker", -1)
+                    if (speaker >= 0) TranscriptSegment(speaker, text) else null
+                }
+            }.orEmpty(),
+            partialTranscript = json.optionalText("partialTranscript"),
+            partialIsSelf = json.optBoolean("partialIsSelf"),
+            aiAnswer = json.optionalText("aiAnswer"),
         )
     }
 }

@@ -1,13 +1,11 @@
 package com.example.communicationassistant
 
 import android.Manifest
-import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -31,24 +29,17 @@ class MainActivity : ComponentActivity() {
 
     private val session by lazy { ViewModelProvider(this)[SessionViewModel::class.java] }
     private var enrollAfterPermission = false
-    private var dummyAfterPermission = false
     private val microphonePermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted && session.state.value.mode == CaptureMode.Microphone) startWithNotifications(enrollAfterPermission)
+        if (granted) startWithNotifications(enrollAfterPermission)
         if (!granted) session.microphoneDenied()
     }
-    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (dummyAfterPermission) {
-            if (granted) sendDummyNotification() else showNotificationsDisabled()
-        } else {
-            session.start(enroll = false)
-        }
+    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        session.start(enroll = false)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enrollAfterPermission = savedInstanceState?.getBoolean("enrollAfterPermission") ?: false
-        dummyAfterPermission = savedInstanceState?.getBoolean("dummyAfterPermission") ?: false
-        val debug = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
@@ -62,8 +53,7 @@ class MainActivity : ComponentActivity() {
                     onDispose { window.clearFlags(FLAG_KEEP_SCREEN_ON) }
                 }
                 ConversationScreen(
-                    state, session::changeServer, session::changeMode, ::start, session::stop,
-                    session::deleteVoiceProfile, if (debug) ::requestDummyNotification else null,
+                    state, ::start, session::stop, session::deleteVoiceProfile,
                 )
             }
         }
@@ -71,13 +61,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putBoolean("enrollAfterPermission", enrollAfterPermission)
-        outState.putBoolean("dummyAfterPermission", dummyAfterPermission)
         super.onSaveInstanceState(outState)
     }
 
     private fun start(enroll: Boolean) {
         val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        if (session.state.value.mode == CaptureMode.Microphone && !granted) {
+        if (!granted) {
             enrollAfterPermission = enroll
             microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
         } else {
@@ -86,29 +75,16 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startWithNotifications(enroll: Boolean) {
-        if (enroll || !requestNotificationPermission(dummy = false)) session.start(enroll)
+        if (enroll || !requestNotificationPermission()) session.start(enroll)
     }
 
-    private fun requestDummyNotification() {
-        if (!requestNotificationPermission(dummy = true)) sendDummyNotification()
-    }
-
-    private fun requestNotificationPermission(dummy: Boolean): Boolean {
+    private fun requestNotificationPermission(): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
         ) return false
 
-        dummyAfterPermission = dummy
         notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         return true
-    }
-
-    private fun sendDummyNotification() {
-        if (!session.sendDummyNotification()) showNotificationsDisabled()
-    }
-
-    private fun showNotificationsDisabled() {
-        Toast.makeText(this, "端末の設定で会話フィードバック通知を許可してください。", Toast.LENGTH_LONG).show()
     }
 
     internal fun handleWatchCommand(command: WatchCommand, recordingId: String): WatchCommandReply {
@@ -117,8 +93,7 @@ class MainActivity : ComponentActivity() {
             WatchCommand.Start -> when {
                 !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) -> WatchCommandReply.OpenPhone
                 state.phase.busy -> WatchCommandReply.Busy
-                state.mode == CaptureMode.Microphone &&
-                    ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED -> {
+                ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED -> {
                     start(enroll = false)
                     WatchCommandReply.MicrophonePermission
                 }
