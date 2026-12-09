@@ -1,21 +1,4 @@
 // relay.mjs — 文字起こしを Gemini Live に送り、回答を API に送るだけの版（live_relay.py の Node.js 移植）
-//
-// 役目:
-//   受け取った文字起こし → Gemini Live API に送る → 回答をもらう → 回答を送り先API に送る
-//
-// 使い方（受け取り側のコードから）:
-//   import { Relay } from './relay.mjs';
-//   const relay = new Relay();
-//   await relay.start();
-//   relay.onLine(話者名, 文字);   … 確定した文字起こしを受け取るたびに呼ぶ
-//   await relay.stop();           … 終了するときに呼ぶ
-//
-// .env（node --env-file=.env で読み込む。単体実行時は自動で読み込む）:
-//   AI_API_KEY=Geminiのキー
-//   OUTPUT_URL=送り先のURL（省略すると画面に出すだけ）
-//   LIVE_MODEL=gemini-3.8-live（省略可）
-//
-// 必要なパッケージ: npm i @google/genai   （Node.js 20.12 以上）
 
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
@@ -73,7 +56,7 @@ class LiveChannel {
         const session = await ai.live.connect({
             model: this.config.model,
             config: {
-                responseModalities: [Modality.AUDIO],   // このモデルは音声応答のみ。文字は文字起こしで受け取る
+                responseModalities: [Modality.AUDIO],
                 outputAudioTranscription: {},
                 systemInstruction: SYSTEM_PROMPT,
             },
@@ -102,9 +85,14 @@ class LiveChannel {
 
     onMessage(token, message) {
         if (this.token !== token) return;
+
         const sc = message.serverContent;
         if (!sc) return;
-        if (sc.outputTranscription?.text) this.buf.push(sc.outputTranscription.text);
+        
+        if (typeof sc.outputTranscription?.text === 'string') {
+            this.buf.push(sc.outputTranscription.text);
+        }
+        
         if (sc.turnComplete && this.waiter) {
             const { resolve } = this.waiter;
             this.waiter = null;
@@ -134,7 +122,15 @@ class LiveChannel {
         this.buf = [];
         const answer = new Promise((resolve, reject) => { this.waiter = { resolve, reject }; });
         try {
-            this.session.sendRealtimeInput({ text });
+            this.session.sendClientContent({
+            turns: [
+                {
+                    role: 'user',
+                    parts: [{ text }],
+                },
+            ],
+            turnComplete: true,
+    });
             return (await withTimeout(answer, LIVE_TIMEOUT_MS, 'Live API から返事がありませんでした')).trim();
         } catch (error) {
             this.waiter = null;
