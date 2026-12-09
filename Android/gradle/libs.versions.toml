@@ -12,6 +12,7 @@ composeBom = "2026.02.01"
 wearComposeMaterial3 = "1.5.0"
 wear = "1.3.0"
 wearOngoing = "1.1.1"
+wearRemoteInteractions = "1.2.0"
 playServicesWearable = "20.0.1"
 
 [libraries]
@@ -34,6 +35,7 @@ androidx-compose-material3 = { group = "androidx.compose.material3", name = "mat
 androidx-wear-compose-material3 = { group = "androidx.wear.compose", name = "compose-material3", version.ref = "wearComposeMaterial3" }
 androidx-wear-core = { group = "androidx.wear", name = "wear", version.ref = "wear" }
 androidx-wear-ongoing = { group = "androidx.wear", name = "wear-ongoing", version.ref = "wearOngoing" }
+androidx-wear-remote-interactions = { group = "androidx.wear", name = "wear-remote-interactions", version.ref = "wearRemoteInteractions" }
 
 play-services-wearable = { group = "com.google.android.gms", name = "play-services-wearable", version.ref = "playServicesWearable" }
 

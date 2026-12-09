@@ -7,6 +7,8 @@ import com.google.android.gms.wearable.PutDataMapRequest
 
 internal const val WATCH_FEEDBACK_PATH = "/conversation/feedback"
 internal const val WATCH_PHONE_CAPABILITY = "conversation_feedback_phone"
+internal const val WATCH_OPEN_CONVERSATION_CAPABILITY = "conversation_open_on_watch"
+internal const val WATCH_CONVERSATION_URI = "communication-assistant://wear/conversation"
 
 internal data class WatchSpeaker(val name: String, val share: Double, val isSelf: Boolean)
 
