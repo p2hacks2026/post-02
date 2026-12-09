@@ -1,14 +1,12 @@
-// relay.mjs — 文字起こしを Gemini Live に送り、回答を API に送るだけの版（live_relay.py の Node.js 移植）
+// relay.mjs — 確定した文字起こしを Gemini（generateContent / テキスト応答）に送り、回答を受け取る版
 
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
-import { GoogleGenAI, Modality } from '@google/genai';
+import { GoogleGenAI } from '@google/genai';
 
 // ========== 設定 ==========
-const LIVE_TIMEOUT_MS = 15_000;      // 返事を待つ最長時間
-const LIVE_CONNECT_TIMEOUT_MS = 4_000;
-const LIVE_REFRESH_MS = 780_000;     // 接続は約15分で切れるため、13分で張り直す
-const SEED_LINES = 100;              // 張り直すとき、Live に入れ直す過去の発言数（適当に100にしている）
+const REQUEST_TIMEOUT_MS = 30_000;   // generateContent の応答を待つ最長時間
+const SEED_LINES = 100;              // 会話の文脈として添える直近の発言数
 const POST_TIMEOUT_MS = 10_000;
 const RETRY_DELAY_MS = 1_000;        // 再試行まで1秒待つ
 const MAX_RETRY_DELAY_MS = 30_000;
@@ -75,7 +73,7 @@ function readConfig(overrides = {}) {
     return {
         apiKey: process.env.AI_API_KEY?.trim(),
         outputUrl: process.env.OUTPUT_URL ?? '',
-        model: process.env.LIVE_MODEL || 'gemini-3.8-live',
+        model: process.env.LIVE_MODEL || 'gemini-3.5-flash',
         apiVersion: process.env.LIVE_API_VERSION || 'v1beta',
         ...overrides,
     };
@@ -89,123 +87,40 @@ function withTimeout(promise, ms, message) {
     return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
-// ========== Gemini Live API ==========
-class LiveChannel {
+// ========== Gemini API（テキスト応答） ==========
+class TextChannel {
     constructor(config) {
         this.config = config;
-        this.session = null;
-        this.token = null;      // いまの接続の目印。古い接続から届いたイベントを無視するために使う
-        this.tStart = 0;
-        this.buf = [];
-        this.waiter = null;     // { resolve, reject }
+        this.ai = new GoogleGenAI({
+            apiKey: config.apiKey,
+            httpOptions: { apiVersion: config.apiVersion },
+        });
     }
 
     async connect() {
-        this.close();
-        const token = {};
-        this.token = token;
-        const ai = new GoogleGenAI({
-            apiKey: this.config.apiKey,
-            httpOptions: { apiVersion: this.config.apiVersion },
-        });
-        const connecting = ai.live.connect({
-            model: this.config.model,
-            config: {
-                responseModalities: [Modality.TEXT],
-                systemInstruction: SYSTEM_PROMPT,
-            },
-            callbacks: {
-                onmessage: message => this.onMessage(token, message),
-                onerror: event => this.fail(token, event?.error ?? new Error(event?.message || 'Live 接続でエラーが起きました')),
-                onclose: event => this.fail(token, new Error(`Live 接続が閉じました (${event?.code ?? '?'} ${event?.reason ?? ''})`.trim())),
-            },
-        });
-        let session;
-        try {
-            session = await withTimeout(connecting, LIVE_CONNECT_TIMEOUT_MS, 'Live APIへの接続がタイムアウトしました');
-        } catch (error) {
-            if (this.token === token) this.token = null;
-            connecting.then(lateSession => {
-                try { lateSession.close(); } catch { /* 遅れて確立した接続を閉じる */ }
-            }, () => {});
-            throw error;
-        }
-        if (this.token !== token) {   // 接続中に close() された
-            session.close();
-            return;
-        }
-        this.session = session;
-        this.tStart = Date.now();
+        // 常時接続は不要。キーの有無だけ確認する。
+        if (!this.config.apiKey) throw new Error('.env に AI_API_KEY がありません。');
     }
 
     close() {
-        this.token = null;
-        const waiter = this.waiter;
-        this.waiter = null;
-        waiter?.reject(new Error('Live 接続が閉じられました。'));
-        const session = this.session;
-        this.session = null;
-        if (session) {
-            try { session.close(); } catch { /* 閉じられなくても続ける */ }
-        }
+        // ステートレスなので破棄処理は不要。
     }
 
-    onMessage(token, message) {
-        if (this.token !== token) return;
-
-        const sc = message.serverContent;
-        if (!sc) return;
-        
-        if (sc.modelTurn?.parts) {
-            for (const part of sc.modelTurn.parts) {
-                if (typeof part.text === 'string') this.buf.push(part.text);
-            }
-        }
-        
-        if (sc.turnComplete && this.waiter) {
-            const { resolve } = this.waiter;
-            this.waiter = null;
-            resolve(this.buf.join(''));
-        }
-    }
-
-    fail(token, error) {
-        if (this.token !== token) return;
-        this.token = null;
-        this.session = null;
-        if (this.waiter) {
-            const { reject } = this.waiter;
-            this.waiter = null;
-            reject(error);
-        }
-    }
-
-    /** text を送り、Gemini の回答を返す。seed は、接続を張り直すときに添える過去の会話。 */
+    /** text を送り、Gemini のテキスト回答を返す。seed は会話の文脈として常に添える。 */
     async ask(text, seed = []) {
-        if (!this.session || Date.now() - this.tStart > LIVE_REFRESH_MS) {
-            await this.connect();
-            if (seed.length) {
-                text = '（ここまでの会話）\n' + seed.join('\n') + '\n（ここから新しい発言）\n' + text;
-            }
-        }
-        this.buf = [];
-        const answer = new Promise((resolve, reject) => { this.waiter = { resolve, reject }; });
-        try {
-            this.session.sendClientContent({
-            turns: [
-                {
-                    role: 'user',
-                    parts: [{ text }],
-                },
-            ],
-            turnComplete: true,
-    });
-            return (await withTimeout(answer, LIVE_TIMEOUT_MS, 'Live API から返事がありませんでした')).trim();
-        } catch (error) {
-            this.waiter = null;
-            this.close();       // 返事が来ないときは、次回に接続を張り直す
-            throw error;
-        }
+        const prompt = seed.length
+            ? `（ここまでの会話）\n${seed.join('\n')}\n（ここから新しい発言）\n${text}`
+            : text;
+        const response = await withTimeout(
+            this.ai.models.generateContent({
+                model: this.config.model,
+                contents: [{ role: 'user', parts: [{ text: prompt }] }],
+                config: { systemInstruction: SYSTEM_PROMPT },
+            }),
+            REQUEST_TIMEOUT_MS,
+            'Gemini API から返事がありませんでした',
+        );
+        return (response?.text ?? '').trim();
     }
 }
 
@@ -237,9 +152,9 @@ export class Relay {
     constructor({ onAnswer, liveChannel, ...overrides } = {}) {
         this.config = readConfig(overrides);
         this.onAnswer = onAnswer ?? (answer => sendToApi(answer, this.config.outputUrl));
-        this.history = [];          // 過去の発言（接続を張り直すときに使う）
+        this.history = [];          // 過去の発言（文脈として使う）
         this.pending = [];          // まだ Gemini に送っていない発言
-        this.live = liveChannel ?? new LiveChannel(this.config);
+        this.live = liveChannel ?? new TextChannel(this.config);
         this.stopped = true;
         this.stopRequested = false;
         this.accepting = false;
@@ -256,7 +171,7 @@ export class Relay {
         this.retryBlocked = false;
         this.retryAbortController = new AbortController();
         this.worker = this.runWorker();
-        console.log(`Live API 接続OK: ${this.config.model}`);
+        console.log(`Gemini 準備OK: ${this.config.model}`);
     }
 
     /** 送った発言への回答が出そろうのを待ってから、接続を閉じる。 */
@@ -337,17 +252,23 @@ export class Relay {
     }
 }
 
-/** 接続確認用: Gemini Live へ実際に接続して到達可否を返す。 */
+/** 接続確認用: Gemini へ実際に generateContent を送って到達可否を返す。 */
 export async function probeGemini(overrides = {}, timeoutMs = 10_000) {
     const config = readConfig(overrides);
     if (!config.apiKey) return { configured: false, ok: false, error: 'AI_API_KEY が未設定', model: config.model };
-    const live = new LiveChannel(config);
+    const channel = new TextChannel(config);
     try {
-        await withTimeout(live.connect(), timeoutMs, 'Gemini Live 応答タイムアウト（10秒）');
-        live.close();
+        await withTimeout(
+            channel.ai.models.generateContent({
+                model: config.model,
+                contents: [{ role: 'user', parts: [{ text: 'ping' }] }],
+                config: { maxOutputTokens: 8 },
+            }),
+            timeoutMs,
+            'Gemini API 応答タイムアウト（10秒）',
+        );
         return { configured: true, ok: true, error: null, model: config.model };
     } catch (error) {
-        live.close();
         return { configured: true, ok: false, error: error?.message ?? String(error), model: config.model };
     }
 }
