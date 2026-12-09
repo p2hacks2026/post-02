@@ -54,7 +54,7 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
         )
         setContent {
-            CommunicationAssistantTheme(darkTheme = false, dynamicColor = false) {
+            CommunicationAssistantTheme {
                 val state by session.state.collectAsState()
                 val recording = state.phase == Phase.Recording
                 DisposableEffect(recording) {

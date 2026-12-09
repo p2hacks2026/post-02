@@ -20,6 +20,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
@@ -35,12 +36,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.wear.compose.material3.Button
 import androidx.wear.compose.material3.ButtonDefaults
 import androidx.wear.compose.material3.Text
+import com.example.communicationassistant.palette.AppPalette
 import com.example.communicationassistant.watchdata.WatchCommand
 import com.example.communicationassistant.watchdata.WatchFeedback
 import kotlin.math.roundToInt
-
-private val RatioColor = Color(0xFFFFC300)
-private val CenterColor = Color(0xFFD6D6D6)
 
 @Composable
 internal fun WatchScreen(
@@ -87,6 +86,7 @@ private fun FeedbackScreen(feedback: WatchFeedback, stopping: Boolean, onStop: (
             Image(
                 painter = painterResource(R.drawable.watch_track),
                 contentDescription = null,
+                colorFilter = ColorFilter.tint(AppPalette.Cream),
                 modifier = Modifier.align(Alignment.Center).size(unit * 464).graphicsLayer {
                     rotationZ = -94f
                     scaleY = -1f
@@ -97,7 +97,7 @@ private fun FeedbackScreen(feedback: WatchFeedback, stopping: Boolean, onStop: (
                     val inset = size.width * (17.25f / 480)
                     val extent = size.width - 2 * inset
                     drawArc(
-                        color = RatioColor,
+                        color = AppPalette.Coral,
                         startAngle = -90f,
                         sweepAngle = speaker.share.toFloat() * 360f,
                         useCenter = false,
@@ -110,7 +110,7 @@ private fun FeedbackScreen(feedback: WatchFeedback, stopping: Boolean, onStop: (
 
             Box(
                 modifier = Modifier.align(Alignment.Center).size(unit * 240).clip(CircleShape)
-                    .background(CenterColor)
+                    .background(AppPalette.Peach)
                     .clickable(enabled = canStop, onClickLabel = stopLabel, role = Role.Button, onClick = onStop),
                 contentAlignment = Alignment.Center,
             ) {
@@ -162,11 +162,13 @@ private fun FeedbackScreen(feedback: WatchFeedback, stopping: Boolean, onStop: (
                 Image(
                     painter = painterResource(R.drawable.watch_alert),
                     contentDescription = null,
+                    colorFilter = ColorFilter.tint(AppPalette.Cream),
                     modifier = Modifier.offset(y = unit * -86).size(width = diameter, height = unit * 240),
                 )
                 Image(
                     painter = painterResource(R.drawable.watch_footer),
                     contentDescription = null,
+                    colorFilter = ColorFilter.tint(AppPalette.Cream),
                     modifier = Modifier.offset(y = unit * 328).size(width = diameter, height = unit * 240)
                         .graphicsLayer { scaleY = -1f },
                 )
@@ -176,7 +178,7 @@ private fun FeedbackScreen(feedback: WatchFeedback, stopping: Boolean, onStop: (
                     Text(
                         text = "!",
                         modifier = Modifier.align(Alignment.TopCenter).offset(y = unit * 4),
-                        color = Color.Black,
+                        color = AppPalette.Navy,
                         fontWeight = FontWeight.Black,
                         fontSize = font(64),
                         lineHeight = font(70),
@@ -184,7 +186,7 @@ private fun FeedbackScreen(feedback: WatchFeedback, stopping: Boolean, onStop: (
                     Text(
                         text = stringResource(R.string.balance_warning),
                         modifier = Modifier.align(Alignment.TopCenter).offset(y = unit * 75),
-                        color = Color.Black,
+                        color = AppPalette.Navy,
                         fontWeight = FontWeight.Black,
                         fontSize = font(48),
                         lineHeight = font(60),
@@ -192,7 +194,7 @@ private fun FeedbackScreen(feedback: WatchFeedback, stopping: Boolean, onStop: (
                     Text(
                         text = warning,
                         modifier = Modifier.align(Alignment.TopCenter).offset(y = unit * 363).width(unit * 304),
-                        color = RatioColor,
+                        color = AppPalette.Navy,
                         fontWeight = FontWeight.Bold,
                         fontSize = font(29),
                         lineHeight = font(35),
@@ -229,7 +231,7 @@ private fun WatchStatusScreen(
         ) {
             Text(
                 text = stringResource(title),
-                color = if (needsAttention) RatioColor else Color.White,
+                color = if (needsAttention) AppPalette.Peach else AppPalette.Cream,
                 fontWeight = FontWeight.Bold,
                 fontSize = font(44),
                 lineHeight = font(54),
@@ -238,7 +240,7 @@ private fun WatchStatusScreen(
             hint?.let {
                 Text(
                     text = stringResource(it),
-                    color = CenterColor,
+                    color = AppPalette.Cream,
                     fontSize = font(29),
                     lineHeight = font(40),
                     textAlign = TextAlign.Center,
@@ -247,7 +249,7 @@ private fun WatchStatusScreen(
             if (onStart != null) {
                 Button(
                     onClick = onStart,
-                    colors = ButtonDefaults.buttonColors(containerColor = RatioColor, contentColor = Color.Black),
+                    colors = ButtonDefaults.buttonColors(containerColor = AppPalette.Coral, contentColor = Color.Black),
                 ) {
                     Text(stringResource(R.string.start_conversation))
                 }

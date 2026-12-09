@@ -2,8 +2,10 @@ package com.example.communicationassistant
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -17,7 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
@@ -28,11 +30,12 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.communicationassistant.palette.AppPalette
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
 
-private val PanelColor = Color(0xFFF0F0F0)
+private val SpeakerColors = listOf(AppPalette.Coral, AppPalette.Navy, AppPalette.Peach, AppPalette.Wine)
 private val PanelShape = RoundedCornerShape(20.dp)
 private val ConversationDate = DateTimeFormatter.ofPattern("yyyy / MM / dd  HH:mm", Locale.ROOT)
 
@@ -60,7 +63,7 @@ internal fun ConversationScreen(
         if (recording) showRecording = false else expanded = null
     }
 
-    Scaffold(containerColor = Color.White, contentColor = Color.Black) { insets ->
+    Scaffold { insets ->
         Box(Modifier.fillMaxSize().padding(insets)) {
             if (recording) {
                 RecordingScreen(state, onBack = { showRecording = false })
@@ -80,8 +83,8 @@ internal fun ConversationScreen(
                             if (active) stop() else start(false)
                         },
                         enabled = state.phase != Phase.Finishing,
-                        color = PanelColor,
-                        contentColor = Color.Black,
+                        color = if (active) AppPalette.Peach else AppPalette.Coral,
+                        contentColor = if (active) AppPalette.Navy else AppPalette.Cream,
                         shape = RoundedCornerShape(75.dp),
                         modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 30.dp)
                             .fillMaxWidth().heightIn(min = 127.dp)
@@ -211,7 +214,10 @@ private fun ConversationCard(
     details: @Composable () -> Unit = {},
 ) {
     Column(
-        Modifier.fillMaxWidth().clip(PanelShape).background(PanelColor).animateContentSize(),
+        Modifier.fillMaxWidth().clip(PanelShape)
+            .background(MaterialTheme.colorScheme.surface)
+            .border(1.dp, AppPalette.Coral, PanelShape)
+            .animateContentSize(),
     ) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = if (expanded == true) 72.dp else 88.dp)
@@ -245,6 +251,7 @@ private fun Triangle(rotation: Float) {
     Image(
         painterResource(R.drawable.figma_triangle),
         contentDescription = null,
+        colorFilter = ColorFilter.tint(AppPalette.Wine),
         modifier = Modifier.size(width = 24.dp, height = 21.dp).rotate(rotation),
     )
 }
@@ -267,11 +274,11 @@ private fun RecordingScreen(state: SessionUiState, onBack: () -> Unit) {
         }
         Spacer(Modifier.height(0.dp))
         Row(
-            Modifier.fillMaxWidth().height(30.dp).clip(PanelShape).background(PanelColor),
+            Modifier.fillMaxWidth().height(30.dp).clip(PanelShape)
+                .background(AppPalette.Cream).border(1.dp, AppPalette.Wine, PanelShape),
         ) {
-            val colors = listOf(Color(0xFF727272), Color(0xFFA0A0A0), Color(0xFFC1C1C1))
             result?.speakers?.filter { it.share > 0 }?.forEachIndexed { index, speaker ->
-                Box(Modifier.weight(speaker.share.toFloat()).fillMaxHeight().background(colors[index % colors.size]))
+                Box(Modifier.weight(speaker.share.toFloat()).fillMaxHeight().background(SpeakerColors[index % SpeakerColors.size]))
             }
         }
         val phaseText = when (state.phase) {
@@ -344,8 +351,9 @@ private fun Notice(message: String, urgent: Boolean) {
     val colors = MaterialTheme.colorScheme
     Surface(
         shape = PanelShape,
-        color = if (urgent) colors.errorContainer else PanelColor,
-        contentColor = if (urgent) colors.onErrorContainer else Color.Black,
+        color = if (urgent) colors.errorContainer else colors.surface,
+        contentColor = if (urgent) colors.onErrorContainer else colors.onSurface,
+        border = if (urgent) null else BorderStroke(1.dp, AppPalette.Coral),
         modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
     ) {
         Text(message, modifier = Modifier.padding(14.dp), style = MaterialTheme.typography.bodyLarge)
@@ -354,9 +362,13 @@ private fun Notice(message: String, urgent: Boolean) {
 
 @Composable
 private fun SpeakerCard(speaker: Speaker) {
-    Card(
+    OutlinedCard(
         shape = PanelShape,
-        colors = CardDefaults.cardColors(containerColor = PanelColor, contentColor = Color.Black),
+        border = BorderStroke(1.dp, AppPalette.Coral),
+        colors = CardDefaults.outlinedCardColors(
+            containerColor = AppPalette.Cream,
+            contentColor = AppPalette.Navy,
+        ),
     ) {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -366,8 +378,8 @@ private fun SpeakerCard(speaker: Speaker) {
             LinearProgressIndicator(
                 progress = { speaker.share.toFloat() },
                 modifier = Modifier.fillMaxWidth(),
-                color = Color(0xFF727272),
-                trackColor = Color(0xFFD9D9D9),
+                color = AppPalette.Coral,
+                trackColor = AppPalette.Peach,
             )
             Text("${String.format(Locale.ROOT, "%.1f", speaker.seconds)}秒  ·  ${speaker.turns}回")
         }
