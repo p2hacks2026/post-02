@@ -111,9 +111,9 @@ export function createBackend({
                     session.analysis = summarize(words, session.bytes / BYTES_PER_SECOND, identifiers ? SELF_LABEL : undefined);
                 };
                 if (session.relay) {
+                    // 本人と他者、すべての確定発言を Gemini に送って分析する
                     for (const line of relayLines) {
-                        if (line.speaker === SELF_LABEL) continue;
-                        session.relay.onLine(line.speaker, line.text);
+                        session.relay.onLine(line.speaker === SELF_LABEL ? '本人' : line.speaker, line.text);
                     }
                 }
                 if (Number.isFinite(end)) {
