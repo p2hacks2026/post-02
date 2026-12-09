@@ -264,6 +264,21 @@ export class Relay {
     }
 }
 
+/** 接続確認用: Gemini Live へ実際に接続して到達可否を返す。 */
+export async function probeGemini(overrides = {}, timeoutMs = 10_000) {
+    const config = readConfig(overrides);
+    if (!config.apiKey) return { configured: false, ok: false, error: 'AI_API_KEY が未設定', model: config.model };
+    const live = new LiveChannel(config);
+    try {
+        await withTimeout(live.connect(), timeoutMs, 'Gemini Live 応答タイムアウト（10秒）');
+        live.close();
+        return { configured: true, ok: true, error: null, model: config.model };
+    } catch (error) {
+        live.close();
+        return { configured: true, ok: false, error: error?.message ?? String(error), model: config.model };
+    }
+}
+
 // ========== 動作確認用: 標準入力から文字起こしを受け取る ==========
 //   S1: 今回の分析は因子分析を使いました。   … 発言（話者名: 文字）
 //   /quit                                     … 終了

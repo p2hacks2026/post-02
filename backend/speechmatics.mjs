@@ -215,3 +215,44 @@ export function openSpeechmatics(apiKey, callbacks, Socket = WebSocket, { enroll
         close,
     };
 }
+export function probeSpeechmatics(apiKey, Socket = WebSocket, timeoutMs = 8_000) {
+    if (!apiKey) return Promise.resolve({ configured: false, ok: false, error: 'SPEECHMATICS_API_KEY が未設定' });
+    return new Promise(resolve => {
+        let done = false;
+        let timer;
+        let socket;
+        const finish = result => {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            try { socket?.close(); } catch { /* 無視 */ }
+            resolve(result);
+        };
+        try {
+            socket = new Socket(REALTIME_URL, { headers: { Authorization: `Bearer ${apiKey}` } });
+        } catch (error) {
+            resolve({ configured: true, ok: false, error: `WebSocket を作成できません: ${error.message}` });
+            return;
+        }
+        timer = setTimeout(() => finish({ configured: true, ok: false, error: 'Speechmatics 応答タイムアウト（8秒）' }), timeoutMs);
+        socket.addEventListener('open', () => {
+            socket.send(JSON.stringify({
+                message: 'StartRecognition',
+                audio_format: { type: 'raw', encoding: 'pcm_s16le', sample_rate: SAMPLE_RATE },
+                transcription_config: { language: 'ja', diarization: 'speaker', enable_partials: false, max_delay: 2 },
+            }));
+        });
+        socket.addEventListener('message', event => {
+            try {
+                const message = JSON.parse(event.data);
+                if (message.message === 'RecognitionStarted') {
+                    finish({ configured: true, ok: true, error: null });
+                } else if (message.message === 'Error') {
+                    finish({ configured: true, ok: false, error: `Speechmatics Error: ${message.type ?? ''}`.trim() });
+                }
+            } catch { /* 読み取れないメッセージは無視して継続 */ }
+        });
+        socket.addEventListener('error', () => finish({ configured: true, ok: false, error: 'Speechmatics 接続エラー（キー・ネットワーク確認）' }));
+        socket.addEventListener('close', () => finish({ configured: true, ok: false, error: 'Speechmatics 接続が切断されました' }));
+    });
+}
