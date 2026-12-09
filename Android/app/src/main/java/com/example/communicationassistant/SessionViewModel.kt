@@ -32,7 +32,7 @@ internal enum class Phase {
 
 internal data class SessionUiState(
     val server: String,
-    val mode: CaptureMode = CaptureMode.Demo,
+    val mode: CaptureMode = CaptureMode.Microphone,
     val phase: Phase = Phase.Idle,
     val result: SessionResult? = null,
     val error: String? = null,
@@ -51,7 +51,7 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
     private val voiceProfiles = application.getSharedPreferences("voice_profiles", Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mutableState = MutableStateFlow(
-        SessionUiState(preferences.getString("server", null) ?: "http://10.0.2.2:8765").let {
+        SessionUiState(preferences.getString("server", null) ?: DEPLOYED_SERVER_URL).let {
             it.copy(voiceRegistered = voiceProfiles.contains(profileKey(it.server)))
         }
     )

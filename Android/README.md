@@ -1,24 +1,30 @@
 # CommunicationAssistant
 
-会話を録音しながらバックエンドへ送り、話者ごとの発話時間・回数・割合を確認するAndroidアプリです。
+会話を録音しながらバックエンドへ送り、文字起こし・発話割合・フィードバックを表示するAndroidアプリです。
 
-## デモを試す
+## デプロイ済みサーバーで試す
 
-1. Node.js 24以降を使い、このフォルダで依存パッケージをインストールしてバックエンドを起動します。
+1. Android Studioで `Android` を開き、Android SDK 36.1とJDK 21で `app` の `debug` ビルドを実行します。コマンドラインでは `./gradlew.bat :app:assembleDebug` で `app/build/outputs/apk/debug/app-debug.apk` を作成できます。対応端末はAndroid 8.0以降です。
+2. 既定の接続先は `https://communicationassistant.fly.dev`、録音モードは「マイク」です。以前の接続先が保存されている場合は「接続設定」で「既定の接続先に戻す」を押します。[バックエンド API 仕様](../API.md)
+3. 「会話開始」を押し、マイクの使用を許可します。会話画面で認識途中の文字起こしと、直近の確定した発話を確認できます。サーバーから会話へのコメント（`aiAnswer`）が届くと、フィードバック欄に表示します。発話の偏りの警告も同じ欄で確認できます。
+4. 画面上部の「会話中」から「終了する」を選びます。「過去の会話」のカードを押すと、最終解析の発話割合・フィードバック・確定した文字起こしを確認できます。
 
-   ```powershell
-   npm ci --prefix ..
-   node ../backend/server.mjs
-   ```
+マイクを使わずに試す場合は「接続設定」で「デモ」を選びます。「会話開始」から約12秒で、サンプルの文字起こしと発話の偏りの警告を確認できます。通知だけを確認するには、デバッグ版で「ダミー通知を送信」を押します。Android 13以降で許可を求められたら「許可」を選びます。
 
-2. Android Studioでこのフォルダを開き、Android SDK 36.1とJDK 21で `app` の `debug` ビルドを実行します。コマンドラインなら `./gradlew.bat :app:assembleDebug` で `app/build/outputs/apk/debug/app-debug.apk` を作成できます。対応端末はAndroid 8.0以降です。
-3. Androidエミュレーターでは「接続設定」でサーバーURLを `http://10.0.2.2:8765` にし、「デモ」を選びます。「会話開始」を押すと会話画面が開きます。12秒ほどで発話の偏りの警告を確認できます。画面上部の「会話中」を押し、確認画面で「終了する」を選びます。集計後に「過去の会話」のカードを押すと詳細画面が開きます。デモはマイクを使わず、音声チャンクの受信に合わせてサンプルの解析結果を表示します。[Androidエミュレーターのネットワーク](https://developer.android.com/studio/run/emulator-networking-address)
+## ローカルサーバーで開発する
 
-USB接続の実機で試す場合は、USBデバッグを有効にしてPCで `adb reverse tcp:8765 tcp:8765` を実行し、サーバーURLを `http://127.0.0.1:8765` に変更します。バックエンドの既定の待受先はPCのループバックです。HTTP接続はデバッグビルドで有効です。
+Node.js 24以降を使い、`Android` フォルダから以下を実行します。
 
-通知だけを確認するには、デバッグ版の「ダミー通知を送信」を押します。Android 13以降で許可を求められたら「許可」を選び、通知欄に「会話フィードバック」が表示されることを確認してください。サーバーの起動は不要です。
+```powershell
+npm ci --prefix ..
+node ../backend/server.mjs
+```
 
-プロジェクトを移動した後に `Could not set process working directory` が出る場合は、Android Studioの **File → Open** で `settings.gradle.kts` がある現在のフォルダを開き、Gradleの同期が完了してからビルドしてください。このPCでの現在のパスは `C:\Users\Tomisuke\Local\Activity\bikkuri\Android` です。
+Speechmaticsで録音を試す場合は、上のサーバーを停止して `.\start-speechmatics.ps1` を実行します。キーが未設定の場合は入力を求められます。APIキーはサーバー側で管理します。両方のキーを設定した場合はSpeechmaticsを、`OPENAI_API_KEY` のみ設定した場合はOpenAIを使用します。
+
+エミュレーターでは「接続設定」のサーバーURLを `http://10.0.2.2:8765` にします。USB接続の実機では `adb reverse tcp:8765 tcp:8765` を実行し、`http://127.0.0.1:8765` を指定します。HTTP接続はデバッグビルドで有効です。[Androidエミュレーターのネットワーク](https://developer.android.com/studio/run/emulator-networking-address)
+
+プロジェクトを移動した後に "Could not set process working directory" が出る場合は、Android Studio の **File → Open** から現在の "Android" フォルダを開き直し、Gradle の同期後にビルドします。
 
 ## Wear OS で確認する
 
@@ -28,23 +34,9 @@ USB接続の実機で試す場合は、USBデバッグを有効にしてPCで `a
 
 スマホと時計は Wear OS Data Layer で発話割合とフィードバックを同期します。時計の旧テンプレートをインストールしている場合は、アプリ一覧から新しい「Communication Assistant Wear」を開いてください。新しい時計版は、データ連携のためスマホ版と同じアプリ ID を使います。
 
-## マイクで試す
-
-起動中のバックエンドを `Ctrl+C` で停止し、`Android` フォルダから以下を実行します。今のPowerShellにキーが設定されていない場合は入力欄が表示されます。Speechmatics APIキーを貼り付けてEnterを押します。入力したキーは画面に表示されません。
-
-```powershell
-.\start-speechmatics.ps1
-```
-
-起動ログに `Speechmatics Realtime / デモ` と表示されたら、上記の接続方法で最新版のアプリからPCに接続します。「接続設定」で「マイク」を選び、設定を閉じて「会話開始」を押します。会話画面の発話割合は、確定した発話が届くと更新されます。自分と識別された発話は黄色、その他の発話は灰色で表示します。画面上部の「会話中」を押し、確認画面で「終了する」を選ぶと、過去ログで確定結果を確認できます。
-
-Androidアプリは、今後のサーバー連携に向けて、セッション応答の任意項目 `summary`（文字列）を過去ログの詳細画面に表示します。`feedback`（文字列の配列）は会話中と過去ログの詳細画面で確認できます。現在のバックエンドからフィードバック一覧が届かない場合は、従来の発話の偏りの警告を表示します。
-
-バックエンドからSpeechmatics Realtime APIのグローバルエンドポイントへWebSocketで音声を送り、日本語で話者分離します。Speechmatics利用時の発話時間は、認識された単語の時間区間を合計します。APIキーはPC側の環境変数で管理します。両方のキーを設定した場合はSpeechmaticsを使用し、`OPENAI_API_KEY` のみ設定した場合はOpenAIを使用します。[Speechmatics Realtime API](https://docs.speechmatics.com/api-ref/realtime-transcription-websocket)
-
 ## 自分の声を登録する
 
-1. Speechmaticsでバックエンドを起動し、Androidアプリの「接続設定」で「マイク」を選び、「自分の声を登録」を押します。
+1. Speechmaticsを利用できるサーバーに接続し、Androidアプリの「接続設定」で「マイク」を選び、「自分の声を登録」を押します。
 2. 録音が始まったら、静かな場所で一人で約20秒話します。20秒で録音が終了し、声の登録が始まります。
 3. 「自分の声を登録しました」と表示されたら、「会話開始」で会話を録音します。Speechmaticsが登録した声と照合できた発話は「自分」、その他の発話は「話者1」などと表示します。
 

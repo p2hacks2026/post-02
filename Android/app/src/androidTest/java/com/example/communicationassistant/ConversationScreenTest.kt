@@ -4,6 +4,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -44,5 +45,42 @@ class ConversationScreenTest {
         compose.onNodeWithText("終了する").performClick()
         compose.onNodeWithText("会話を終了しますか？").assertDoesNotExist()
         compose.runOnIdle { assertEquals(1, stopRequests) }
+    }
+
+    @Test
+    fun showsServerAnswerAlongsideBalanceWarningAndTranscript() {
+        val result = SessionResult(
+            id = "session",
+            status = "recording",
+            receivedSeconds = 12.0,
+            analyzedSeconds = 11.0,
+            speakers = emptyList(),
+            summary = null,
+            feedback = null,
+            aiAnswer = "相手の意見を尊重しましょう。",
+            segments = listOf(TranscriptSegment(1, "確定した発話")),
+            partialTranscript = "途中の発話",
+            partialIsSelf = true,
+            warning = BalanceWarning(0, 0.8),
+            error = null,
+            realtime = true,
+            voiceProfile = null,
+        )
+        compose.setContent {
+            ConversationScreen(
+                state = SessionUiState(server = DEPLOYED_SERVER_URL, phase = Phase.Recording, result = result),
+                changeServer = {},
+                changeMode = {},
+                start = {},
+                stop = {},
+                deleteVoiceProfile = {},
+                sendDummyNotification = null,
+            )
+        }
+
+        compose.onNodeWithText("相手の意見を尊重しましょう。").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("発話の偏り", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("話者1  確定した発話").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("自分・認識中  途中の発話").performScrollTo().assertIsDisplayed()
     }
 }
