@@ -536,7 +536,7 @@ private fun ConversationFeedback(feedback: List<String>, waiting: Boolean) {
             if (feedback.isEmpty()) {
                 Text(if (waiting) "通知はまだありません。" else "通知はありません。")
             }
-            feedback.forEach { FeedbackCard(it) }
+            feedback.asReversed().forEach { FeedbackCard(it) }
         }
     }
 }
