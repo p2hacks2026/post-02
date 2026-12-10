@@ -59,16 +59,16 @@ internal fun glassHudContent(state: SessionUiState): GlassHudContent {
         result?.segments?.forEach { add("${speakerName(it.speaker)}：${it.text}") }
         result?.partialTranscript?.let { add(if (result.partialIsSelf) "自分：$it" else it) }
     }.takeLast(TRANSCRIPT_LINES).map { it.takeLast(TRANSCRIPT_LINE_CHARS) }
-    val latest = state.feedback.lastOrNull { feedbackCategory(it) != FeedbackCategory.Balance }
-    val category = latest?.let(::feedbackCategory)
+    val latest = state.feedback.lastOrNull { it.category != FeedbackCategory.Balance }
+    val category = latest?.category
     return GlassHudContent(
         status = status,
         selfShare = selfShare,
         warning = result?.warning?.detail(),
         transcript = lines,
         feedbackLabel = latest?.let { category?.label ?: "警告" },
-        feedback = latest?.let { category?.body(it) ?: it },
-        urgentFeedback = category == FeedbackCategory.Discrimination,
+        feedback = latest?.message,
+        urgentFeedback = category?.isAlert == true,
     )
 }
 
