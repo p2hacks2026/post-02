@@ -71,7 +71,7 @@ private val ConversationDate = DateTimeFormatter.ofPattern("yyyy / MM / dd  HH:m
 
 private enum class ConversationPage { Home, Review, Recording }
 
-private data class ReviewContent(val title: String, val result: SessionResult, val feedback: List<String>)
+private data class ReviewContent(val title: String, val result: SessionResult, val feedback: List<FeedbackItem>)
 
 private const val PageTransitionMillis = 300
 
