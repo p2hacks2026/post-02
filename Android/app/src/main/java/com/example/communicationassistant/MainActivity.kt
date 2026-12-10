@@ -29,6 +29,7 @@ class MainActivity : ComponentActivity() {
 
     private val session by lazy { ViewModelProvider(this)[SessionViewModel::class.java] }
     private var enrollAfterPermission = false
+    private val glassDisplay by lazy { GlassDisplayLauncher(this) }
     private val microphonePermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) startWithNotifications(enrollAfterPermission)
         if (!granted) session.microphoneDenied()
@@ -115,11 +116,14 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         activeForWatch = this
+        glassDisplay.start()
     }
 
     override fun onStop() {
         if (activeForWatch === this) activeForWatch = null
-        session.stop()
+        glassDisplay.stop()
+        // 外部ディスプレイの抜き差しによる再生成では録音を止めない。
+        if (!isChangingConfigurations) session.stop()
         super.onStop()
     }
 }

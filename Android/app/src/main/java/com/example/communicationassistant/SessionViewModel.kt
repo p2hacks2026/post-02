@@ -61,7 +61,14 @@ internal data class ConversationLog(
     val feedback: List<String>,
 )
 
+private val mutableCurrent = MutableStateFlow<SessionViewModel?>(null)
+
 internal class SessionViewModel(application: Application) : AndroidViewModel(application) {
+    companion object {
+        /** グラス専用画面が、操作画面と同じ会話状態を参照するための現在のセッション。 */
+        val current = mutableCurrent.asStateFlow()
+    }
+
     private val notifications = FeedbackNotifications(application)
     private val watch = WatchFeedbackPublisher(application)
     private val voiceProfiles = application.getSharedPreferences("voice_profiles", Context.MODE_PRIVATE)
@@ -73,6 +80,7 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
     private var stopping: AtomicBoolean? = null
 
     init {
+        mutableCurrent.value = this
         scope.launch {
             state.collect { snapshot ->
                 val recording = snapshot.phase == Phase.Recording && !snapshot.enrolling
@@ -215,6 +223,7 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
     }
 
     override fun onCleared() {
+        if (mutableCurrent.value === this) mutableCurrent.value = null
         stopping?.set(true)
         scope.cancel()
         super.onCleared()
