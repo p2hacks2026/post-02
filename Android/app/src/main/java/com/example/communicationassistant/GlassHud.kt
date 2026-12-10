@@ -1,10 +1,15 @@
 package com.example.communicationassistant
 
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -12,7 +17,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.expandVertically
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
@@ -45,12 +49,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -82,11 +83,11 @@ import kotlin.math.min
 private const val TRANSCRIPT_LINES = 3
 private const val TRANSCRIPT_LINE_CHARS = 60
 
-/** 右下に同時に出す通知カードの上限。超えた分は最も古いものから消える。 */
-internal const val GLASS_MAX_CARDS = 3
-
-/** 通知カードを出しておく時間。過ぎたものは古い順にフェードアウトする。 */
-internal const val GLASS_CARD_LIFETIME_MS = 30_000L
+/**
+ * 右下に積んでおく通知カードの上限。画面の上端まで並べ、はみ出した古いカードは描かない。
+ * 画面の高さに対して十分に多い件数にし、長い会話でも描画が増え続けないようにする。
+ */
+internal const val GLASS_STACK_LIMIT = 20
 
 /** 右下の通知カード。[key] は会話内で一意で、同じ通知の再表示や並べ替えのアニメーションに使う。 */
 internal data class GlassCard(val key: String, val item: FeedbackItem)
@@ -136,26 +137,18 @@ internal fun glassHudContent(state: SessionUiState): GlassHudContent {
     return GlassHudContent(true, status, result?.speakers.orEmpty(), transcript, cards, null, false)
 }
 
-/**
- * 右下に残すカード。出てから [GLASS_CARD_LIFETIME_MS] を過ぎたものと、
- * 新しい順に [GLASS_MAX_CARDS] 件を超えたものを除く。[firstSeen] に無いカードは今出たものとみなす。
- */
-internal fun visibleGlassCards(cards: List<GlassCard>, firstSeen: Map<String, Long>, now: Long): List<GlassCard> =
-    cards.filter { now - (firstSeen[it.key] ?: now) < GLASS_CARD_LIFETIME_MS }.takeLast(GLASS_MAX_CARDS)
-
-/** 新しいカードほど濃く、古いカードほど薄くする。[rankFromNewest] は最新が 0。 */
-internal fun glassCardAlpha(rankFromNewest: Int) = when (rankFromNewest) {
-    0 -> 1f
-    1 -> 0.75f
-    else -> 0.45f
-}
+/** 右下に積むカード。古い順で、新しい方から [GLASS_STACK_LIMIT] 件。 */
+internal fun stackedGlassCards(cards: List<GlassCard>): List<GlassCard> = cards.takeLast(GLASS_STACK_LIMIT)
 
 // 設計時の画面寸法（dp）。実際のウィンドウに合わせて全体を拡大縮小し、縦横比が変わっても端で欠けないようにする。
 private const val DesignWidth = 1100f
 private const val DesignHeight = 620f
 private val CornerWidth = 300.dp
 private const val TransitionMillis = 300
-private const val CardFadeOutMillis = 1_000
+/** 通知の積み上げの上端で、古いカードを薄くして消す範囲。 */
+private val StackFadeHeight = 140.dp
+/** 右上の録音時間・停止ボタンの分だけ、通知の積み上げの上端を下げる。 */
+private val StackTopInset = 72.dp
 private val PillShape = RoundedCornerShape(75.dp)
 
 /**
@@ -245,47 +238,45 @@ private fun LiveLayer(content: GlassHudContent, recordingStartedAtMillis: Long?,
                 }
             }
         }
-        NotificationStack(content.cards, Modifier.align(Alignment.BottomEnd).width(CornerWidth))
+        NotificationStack(
+            content.cards,
+            Modifier.align(Alignment.BottomEnd).width(CornerWidth).fillMaxHeight().padding(top = StackTopInset),
+        )
     }
 }
 
-/** 新しい通知は下から加わり、古いものは上へ押し上げられ、最も古いものから薄れて消える。 */
+/**
+ * 新しい通知は下から加わり、古いものを上へ押し上げる。画面の上端まで積み、
+ * 上端の古い部分だけを薄くして消すことで、下ほど新しいことが分かるようにする。
+ */
 @Composable
 private fun NotificationStack(cards: List<GlassCard>, modifier: Modifier = Modifier) {
-    val firstSeen = remember { mutableStateMapOf<String, Long>() }
-    val now by produceState(System.currentTimeMillis()) {
-        while (true) {
-            delay(1_000)
-            value = System.currentTimeMillis()
-        }
-    }
-    SideEffect {
-        val seenAt = System.currentTimeMillis()
-        cards.forEach { if (it.key !in firstSeen) firstSeen[it.key] = seenAt }
-    }
-    val visible = visibleGlassCards(cards, firstSeen, now).map { it.key }
-    // 下端を基準に積み、入り切らないときは古い（上の）カードからはみ出させる。
-    Box(modifier.heightIn(max = 380.dp).clipToBounds(), contentAlignment = Alignment.BottomEnd) {
+    val stacked = stackedGlassCards(cards)
+    Box(
+        modifier
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            .drawWithContent {
+                drawContent()
+                val fade = StackFadeHeight.toPx().coerceAtMost(size.height)
+                drawRect(
+                    Brush.verticalGradient(0f to Color.Transparent, fade to Color.Black, startY = 0f, endY = fade),
+                    blendMode = BlendMode.DstIn,
+                )
+            }
+            .clipToBounds(),
+        contentAlignment = Alignment.BottomEnd,
+    ) {
+        // 下端を基準に積み、入り切らない古い（上の）カードは上端からはみ出させる。
         Column(Modifier.fillMaxWidth().wrapContentHeight(Alignment.Bottom, unbounded = true)) {
-            // 消えたカードも退場アニメーションのために残し、見えている間だけ場所を取る。
-            cards.forEach { card ->
+            stacked.forEach { card ->
                 key(card.key) {
-                    val rank = visible.size - 1 - visible.indexOf(card.key)
-                    val alpha by animateFloatAsState(
-                        if (card.key in visible) glassCardAlpha(rank) else glassCardAlpha(GLASS_MAX_CARDS - 1),
-                        tween(TransitionMillis, easing = FastOutSlowInEasing),
-                        label = "cardAlpha",
-                    )
+                    val appear = remember { MutableTransitionState(false) }.apply { targetState = true }
                     AnimatedVisibility(
-                        visible = card.key in visible,
+                        visibleState = appear,
                         enter = expandVertically(tween(TransitionMillis, easing = FastOutSlowInEasing), expandFrom = Alignment.Top) +
                             fadeIn(tween(TransitionMillis, easing = FastOutSlowInEasing)),
-                        exit = fadeOut(tween(CardFadeOutMillis, easing = LinearEasing)) +
-                            shrinkVertically(tween(TransitionMillis, delayMillis = CardFadeOutMillis, easing = FastOutSlowInEasing)),
                     ) {
-                        Box(Modifier.padding(top = 12.dp).graphicsLayer { this.alpha = alpha }) {
-                            FeedbackCard(card.item)
-                        }
+                        Box(Modifier.padding(top = 12.dp)) { FeedbackCard(card.item) }
                     }
                 }
             }

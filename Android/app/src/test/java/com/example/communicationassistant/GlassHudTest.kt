@@ -65,14 +65,14 @@ class GlassHudTest {
     }
 
     @Test
-    fun keepsTheNewestCardsAndFadesOutExpiredOnes() {
-        val cards = (0 until 5).map { GlassCard("c#$it", FeedbackItem(FeedbackCategory.Glossary, "説明$it")) }
-        val seen = mapOf("c#0" to 0L, "c#1" to 0L, "c#2" to 0L, "c#3" to 20_000L)
+    fun stacksCardsOldestFirstUpToTheLimit() {
+        val cards = (0 until GLASS_STACK_LIMIT + 5).map { GlassCard("c#$it", FeedbackItem(FeedbackCategory.Glossary, "説明$it")) }
 
-        assertEquals(listOf("c#2", "c#3", "c#4"), visibleGlassCards(cards, seen, now = 25_000L).map { it.key })
-        assertEquals(listOf("c#3", "c#4"), visibleGlassCards(cards, seen, now = GLASS_CARD_LIFETIME_MS).map { it.key })
-        assertTrue(glassCardAlpha(0) > glassCardAlpha(1))
-        assertTrue(glassCardAlpha(1) > glassCardAlpha(2))
+        val stacked = stackedGlassCards(cards)
+        assertEquals(GLASS_STACK_LIMIT, stacked.size)
+        assertEquals("c#5", stacked.first().key)
+        assertEquals("c#${GLASS_STACK_LIMIT + 4}", stacked.last().key)
+        assertEquals(cards.take(3), stackedGlassCards(cards.take(3)))
     }
 
     @Test
