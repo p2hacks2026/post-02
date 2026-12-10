@@ -140,7 +140,13 @@ PCM 音声チャンクを 1 個送る。`sequence` は 0 から始まる連番�
   "voiceProfile": ["identifier1"],
   "aiAnswer": "Gemini の回答（直近の1件）",
   "feedback": [
-    "（例）失言：学力や知識を基準にして相手を「奴」と呼ぶ発言は、侮辱的と受け取られる可能性があります。"
+    "失言：学力や知識を基準にして相手を「奴」と呼ぶ発言は、侮辱的と受け取られる可能性があります。"
+  ],
+  "feedbackItems": [
+    {
+      "category": "失言",
+      "message": "学力や知識を基準にして相手を「奴」と呼ぶ発言は、侮辱的と受け取られる可能性があります。"
+    }
   ],
   "speakers": [
     { "speaker": 0, "seconds": 10.5, "turns": 2, "share": 0.84 }
@@ -164,7 +170,10 @@ PCM 音声チャンクを 1 個送る。`sequence` は 0 から始まる連番�
 | `partialIsSelf` | boolean \| undefined | 途中の話者が本人（Self）か |
 | `voiceProfile` | string[] \| undefined | 登録された話者識別子（`complete` 時のみ） |
 | `aiAnswer` | string | Gemini の回答（直近の1件。「なし」の場合は空文字） |
-| `feedback` | string[] | Gemini による会話フィードバックの履歴。検出された判定項目を順に保持し、重複は排除される |
+| `feedback` | string[] | Gemini による会話フィードバックの履歴（`「category：message」` 形式の文字列）。検出された順に保持し、重複は排除される |
+| `feedbackItems` | object[] | `feedback` と同じ内容を構造化したもの。指摘がない場合は空配列 |
+| `feedbackItems[].category` | string | 判定項目名。`専門用語解説` / `専門的すぎ` / `問題発言` / `重大警告` / `失言` / `敬語` / `注意されたことの振り返り` / `矛盾` / `口論の兆し` のいずれか |
+| `feedbackItems[].message` | string | 指摘の説明（判定項目名は含まない） |
 | `speakers` | object[] | 話者別の統計（発話時間降順） |
 | `speakers[].speaker` | number | 話者番号。**0 = 本人（Self）**、1〜 = 他者 |
 | `speakers[].seconds` | number | 発話秒数 |
@@ -207,4 +216,4 @@ recording ──(POST /finish)──> processing ──> complete
 - アイドル状態のセッションは 5 分で破棄される。
 - 録音は最大 5 分。声の登録は 5〜30 秒。
 - 音声データは永続保存されない（Speechmatics へストリーム送信されるか、OpenAI 経路でメモリ上に一時保持されるのみ）。
-- `aiAnswer`（Gemini 機能）はサーバが `AI_API_KEY` を保持している場合のみ有効。プロンプトの判定基準に該当する発言がある場合のみコメントを返し、該当しなければ空文字を返す。検出したフィードバックはすべて `feedback` 配列に蓄積される。
+- `aiAnswer`（Gemini 機能）はサーバが `AI_API_KEY` を保持している場合のみ有効。プロンプトの判定基準に該当する発言がある場合のみコメントを返し、該当しなければ空文字を返す。検出したフィードバックはすべて `feedback` 配列と `feedbackItems` 配列に蓄積される（Gemini の出力は Structured Outputs で `category` / `message` の JSON として受け取る）。

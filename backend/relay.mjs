@@ -1,6 +1,6 @@
 // relay.mjs — 確定した文字起こしを Gemini（generateContent / テキスト応答）に送り、回答を受け取る版
 
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, Type } from '@google/genai';
 
 // ========== 設定 ==========
 const REQUEST_TIMEOUT_MS = 30_000;   // generateContent の応答を待つ最長時間
@@ -44,7 +44,7 @@ function errorMessage(error) {
 
 const SYSTEM_PROMPT = `あなたは、リアルタイムの会話を見守る、コミュニケーション支援AIです。
 あなたの役割は、会話の内容を分析し、必要に応じて情報の解説や注意喚起を行うことです。
-判定基準に沿って、コメントを1文で簡潔に書いてください。出力はコメント本文だけにし、括弧書きの補足は付けないでください。
+判定基準に沿って、指摘を JSON 配列で出力してください。各要素は category（判定項目名）と message（コメント）を持ちます。message は1文で簡潔に書き、括弧書きの補足は付けないでください。
 
 【判定基準】
 - 専門用語解説：一般の大学生が知らない可能性が高い専門用語・略語・固有名詞があるときに説明する。用語の意味を必ず説明する。
@@ -73,11 +73,11 @@ const SYSTEM_PROMPT = `あなたは、リアルタイムの会話を見守る、
   ・会話全体の発言が6つ未満のうちは、どんな内容でも判定しない。
 
 【全体のルール】
-- すべての指摘は、必ず「判定項目名：説明」の形式で出力する。説明では、何が問題で、なぜ指摘したのかが分かるようにし、必要に応じて改善方法を添える。
-- 指摘がない場合は、何も出力しない。「該当する判定基準は見当たりません」「引き続き会話を見守ります」などの状況報告や相づち、判断の過程も出力しない。
-- 指摘を出す必要があるか迷った場合は、何も出力しない。
+- すべての指摘は、category に判定項目名、message に説明を入れて出力する。message に判定項目名は含めない。説明では、何が問題で、なぜ指摘したのかが分かるようにし、必要に応じて改善方法を添える。
+- 指摘がない場合は、空の配列 [] を返す。「該当する判定基準は見当たりません」「引き続き会話を見守ります」などの状況報告や相づち、判断の過程は message に入れない。
+- 指摘を出す必要があるか迷った場合は、空の配列 [] を返す。
 - 判定対象は今回新しく入力された発言とする。過去の発言を再度指摘せず、指摘済みの問題には状況に変化がない限りコメントしない。
-- 問題が謝罪や訂正で収まった・解消したと判断した場合は、何も出力しない。
+- 問題が謝罪や訂正で収まった・解消したと判断した場合は、空の配列 [] を返す。
 - 注意や警告をする項目（問題発言、重大警告、失言、敬語、口論の兆しなど）は、その発言が誰かを傷つける・場を悪くする場合に限る。
 - 話題として触れる、質問する、意見を求める、議論する、引用するだけの発言は、注意や警告の対象にしない。
 - 発言の表面の言葉だけでなく、直前の流れから皮肉・揶揄・挑発になっていないかを判断する。
@@ -88,6 +88,69 @@ const SYSTEM_PROMPT = `あなたは、リアルタイムの会話を見守る、
 - 会話の最初の発言など、反応する相手の発言がない場合は、相手への反応として判定しない。
 `;
 
+// 出力形式（Structured Outputs）。category は判定基準の項目名と対応させる
+export const FEEDBACK_CATEGORIES = [
+    '専門用語解説', '専門的すぎ', '問題発言', '重大警告', '失言',
+    '敬語', '注意されたことの振り返り', '矛盾', '口論の兆し',
+];
+
+const RESPONSE_SCHEMA = {
+    type: Type.ARRAY,
+    items: {
+        type: Type.OBJECT,
+        properties: {
+            category: { type: Type.STRING, format: 'enum', enum: FEEDBACK_CATEGORIES },
+            message: { type: Type.STRING },
+        },
+        required: ['category', 'message'],
+        propertyOrdering: ['category', 'message'],
+    },
+};
+
+/** 従来の feedback / aiAnswer 向けの文字列表現 */
+export function formatFeedbackItem({ category, message }) {
+    return `${category}：${message}`;
+}
+
+/**
+ * JSON 配列の文字列チャンクを受け取り、要素（オブジェクト）が閉じた時点で取り出す。
+ * 配列全体の完了を待たずに逐次返すため、応答の遅延を増やさない。
+ */
+export class JsonArrayStreamParser {
+    constructor() {
+        this.depth = 0;
+        this.inString = false;
+        this.escaped = false;
+        this.current = '';
+    }
+
+    feed(delta) {
+        const items = [];
+        for (const ch of delta) {
+            if (this.depth > 0) this.current += ch;
+            if (this.inString) {
+                if (this.escaped) this.escaped = false;
+                else if (ch === '\\') this.escaped = true;
+                else if (ch === '"') this.inString = false;
+                continue;
+            }
+            if (ch === '"') this.inString = true;
+            else if (ch === '{') {
+                if (this.depth++ === 0) this.current = ch;
+            } else if (ch === '}' && this.depth > 0 && --this.depth === 0) {
+                items.push(JSON.parse(this.current));
+                this.current = '';
+            }
+        }
+        return items;
+    }
+}
+
+function normalizeItem(raw) {
+    const category = String(raw?.category ?? '').trim();
+    const message = String(raw?.message ?? '').trim();
+    return category && message ? { category, message } : null;
+}
 
 // .env は import 後に読み込まれることがあるため、Relay を作る時点で読む
 function readConfig(overrides = {}) {
@@ -128,8 +191,8 @@ class TextChannel {
     }
 
     /**
-     * text を送り、Gemini のテキスト回答を返す。seed は会話の文脈として常に添える。
-     * onItem が指定された場合、ストリーミングで「判定ごとの行」が確定し次第、逐次 onItem を呼ぶ。
+     * text を送り、Gemini の回答（構造化された指摘の配列）を返す。seed は会話の文脈として常に添える。
+     * onItem が指定された場合、JSON の要素が確定し次第、逐次 onItem({ category, message }) を呼ぶ。
      */
     async ask(text, seed = [], onItem) {
         const prompt = seed.length
@@ -138,28 +201,28 @@ class TextChannel {
         const stream = await this.ai.models.generateContentStream({
             model: this.config.model,
             contents: [{ role: 'user', parts: [{ text: prompt }] }],
-            config: { systemInstruction: SYSTEM_PROMPT },
+            config: {
+                systemInstruction: SYSTEM_PROMPT,
+                responseMimeType: 'application/json',
+                responseSchema: RESPONSE_SCHEMA,
+            },
         });
-        let full = '';
-        let buffer = '';
+        const parser = new JsonArrayStreamParser();
+        const items = [];
         const consume = (async () => {
             for await (const chunk of stream) {
                 const delta = chunk?.text ?? '';
                 if (!delta) continue;
-                full += delta;
-                buffer += delta;
-                let nl;
-                while ((nl = buffer.indexOf('\n')) !== -1) {
-                    const line = buffer.slice(0, nl).trim();
-                    buffer = buffer.slice(nl + 1);
-                    if (line) onItem?.(line);
+                for (const raw of parser.feed(delta)) {
+                    const item = normalizeItem(raw);
+                    if (!item) continue;
+                    items.push(item);
+                    onItem?.(item);
                 }
             }
         })();
         await withTimeout(consume, REQUEST_TIMEOUT_MS, 'Gemini API から返事がありませんでした');
-        const rest = buffer.trim();
-        if (rest) onItem?.(rest);
-        return full.trim();
+        return items;
     }
 }
 
@@ -184,8 +247,8 @@ async function sendToApi(answer, outputUrl) {
 export class Relay {
     /**
      * @param {object} [options]
-     * @param {(answer: string) => void | Promise<void>} [options.onAnswer]
-     *        回答の渡し先。省略すると画面に出し、OUTPUT_URL があればそこへ送る。
+     * @param {(answer: string, item?: {category: string, message: string}) => void | Promise<void>} [options.onAnswer]
+     *        回答の渡し先（answer は「カテゴリ：本文」、item は構造化された指摘）。省略すると画面に出し、OUTPUT_URL があればそこへ送る。
      * その他 apiKey / outputUrl / model / apiVersion で .env の値を上書きできる。
      */
     constructor({ onAnswer, liveChannel, ...overrides } = {}) {
@@ -238,12 +301,14 @@ export class Relay {
     }
 
     async runWorker() {
+        // item は { category, message }。互換のため、文字列（テストのモック等）も受け付ける
         const deliver = item => {
-            const key = String(item ?? '').trim();
+            const structured = item && typeof item === 'object' ? normalizeItem(item) : null;
+            const key = structured ? formatFeedbackItem(structured) : String(item ?? '').trim();
             if (!key || this.deliveredItems.has(key)) return;
             this.deliveredItems.add(key);
             Promise.resolve()
-                .then(() => this.onAnswer(key))
+                .then(() => this.onAnswer(key, structured ?? undefined))
                 .catch(error => console.error(`[回答処理エラー] ${error?.name ?? ''} ${error?.message ?? error}`.trim()));
         };
         try {
@@ -289,9 +354,9 @@ export class Relay {
 
                 this.history.push(...lines);
                 // ストリーミングで判定ごとに deliver 済みなら重複送りしない。
-                // onItem を呼ばない実装（テストのモック等）に備え、全文を1件として後方互換で送る。
-                if (!delivered && answer) {
-                    deliver(answer);
+                // onItem を呼ばない実装（テストのモック等）に備え、戻り値を後方互換で送る。
+                if (!delivered) {
+                    for (const item of Array.isArray(answer) ? answer : [answer]) deliver(item);
                 }
             }
         } finally {
