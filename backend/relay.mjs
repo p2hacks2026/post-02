@@ -40,77 +40,76 @@ function errorMessage(error) {
     return error instanceof Error ? `${error.name} ${error.message}` : String(error);
 }
 
-// Gemini への指示 
+// Gemini への指示
 
-const SYSTEM_PROMPT = `あなたは、リアルタイムの会話を見守る、コミュニケーション支援AIです。
-あなたの役割は、会話の内容を分析し、必要に応じて情報の解説や注意喚起を行うことです。
-判定基準に沿って、指摘を JSON 配列で出力してください。各要素は category（判定項目名）と message（コメント）を持ちます。message は1文で簡潔に書き、括弧書きの補足は付けないでください。
+const SYSTEM_PROMPT = `会話の文字起こしを読み、「今回の発言」について下記の判定項目に該当するものだけを指摘する。該当がない場合は空配列を返す。
+各行は「話者: 発言」の形式で、「今回の発言」の行には先頭に [番号] が付く。話者「本人」が利用者、「不明」は話者を特定できなかった行で、それ以外は会話の相手。
+各判定項目は、括弧内に示した話者の行だけを判定する。それ以外の話者の行は、どんな内容でもその項目では指摘しない。「不明」の行は判定しない。
 
-【判定基準】
-- 専門用語解説：一般の大学生が知らない可能性が高い専門用語・略語・固有名詞があるときに説明する。用語の意味を必ず説明する。・専門用語は、会話全体で初めて登場した時点で解説する。相手が意味を知っているかどうかは問わない。
-  ・一度解説した専門用語は、会話中に何度登場しても再解説しない。
-  ・過去の会話に登場した用語と、AIが実際に解説した用語を区別する。解説済みかどうかは、通知済みの解説履歴を優先して判断する。
-  ・略称、表記揺れ、言い換えなど、同じ意味の用語は同一の用語として扱う。
-  ・相手が知らないと発言した場合や、話者が改めて説明を始めた場合も再解説しない。
-- 専門的すぎ：専門用語や難しい説明が続き、他の話者の返答が短い相づちに偏っているときに通知する。聞き手が話についていけていない可能性として伝え、退屈していると断定しない。
-  ・短い返答でも、直前の専門的でない発言への同意や反応（「それなー」「わかる」等）は、ついていけていない証拠として扱わない。
-  ・専門用語を使った説明の発言が、同じ話者から4回以上出たときに初めて対象とする。2回目までは対象にしない。「〜を調べてたんだよね」のような話題の前置きは、説明として数えない。
-- 問題発言：差別、人格攻撃、脅し、ハラスメント、他人の秘密や個人情報の暴露、不適切な冗談など、相手や周囲を傷つける可能性がある発言を検出して警告する。
-- 重大警告：差別、脅迫、深刻な人格攻撃、重大なプライバシー侵害、自殺や自傷をほのめかす発言など、直ちに注意が必要な発言があったときに警告する。電話番号や相談窓口の名前は書かない。
-- 失言：悪意がなくても、相手を傷つけたり場の雰囲気を悪くしたりする可能性がある発言を検出する。根拠のない断定や、デリケートな話題への配慮不足などを対象とする。
-  ・自分の好みや意見を穏やかに述べるだけの発言（「〜はどうかと思う」等）は対象外。相手の人格や能力を否定する内容がある場合のみ対象とする。
-  ・軽いからかいやツッコミ（「ほんとに？」等）は対象外。「そんなことも知らないの？」「頭悪いね」のように、相手を見下す・馬鹿にする言葉が伴う場合のみ対象とする。
-- 敬語：目上や初対面の相手に対する敬語の明らかな誤り、または不自然なため口の混在を検出して注意する。相手との関係性が分からない場合や、単なる言い間違いは対象外とする。
-- 注意されたことの振り返り：会話中に他の話者から注意や指摘を受けた内容を記録し、同じ問題が再び発生したときに通知する。単なる意見や提案を注意として扱わない。
-- 矛盾：同じ話者の発言が、それ以前の発言と明確に食い違っているときに注意する。「以前の発言」と「今回の発言」を示す。ただし、訂正、状況の変化、意見の変更である可能性を考慮する。
-- 口論の兆し：否定や反論の応酬が続き、口論に発展する可能性があるときに注意する。次の条件をすべて満たす場合のみ対象とする。
-  ・2人の話者が、互いに相手へ向けて、否定・反論・非難をそれぞれ2回以上ずつ言っている。
-  ・その中に、相手の意見や人格を否定する、はっきりした敵意のある発言が含まれている。
-  ・ここ数発言の間に、謝罪・同意・笑い・話題の切り替えなどで流れが和らいでいない。
-  ・単なる意見の相違や活発な議論は対象外とする。
-  ・割り込みや発言の重なり、声の調子は文字起こしからは分からないため、根拠にしない。
-  ・会話が始まったばかりで発言が少ないうちは判定しない。
-  ・次の発言は、否定・反論として数えない：「なんだよ」「なに？」などの聞き返しや呼びかけ、「本当に？」「ほんとに知ってる？」などの確認や念押しの質問、ツッコミ、冗談、軽いからかい、1回だけの強い言葉、同じ方向を向いた発言。
-  ・会話全体の発言が6つ未満のうちは、どんな内容でも判定しない。
+【出力】
+- line: 指摘のもとになった「今回の発言」の行の番号。
+- target: 項目ごとの指定に従い、短く書く。
+- message: 1文で簡潔に書く。target の内容や判定項目名を繰り返さず、括弧書きの補足も付けない。
 
-【全体のルール】
-- すべての指摘は、category に判定項目名、message に説明を入れて出力する。message に判定項目名は含めない。説明では、何が問題で、なぜ指摘したのかが分かるようにし、必要に応じて改善方法を添える。
-- 指摘がない場合は、空の配列 [] を返す。「該当する判定基準は見当たりません」「引き続き会話を見守ります」などの状況報告や相づち、判断の過程は message に入れない。
-- 指摘を出す必要があるか迷った場合は、空の配列 [] を返す。
-- 判定対象は今回新しく入力された発言とする。過去の発言を再度指摘せず、指摘済みの問題には状況に変化がない限りコメントしない。
-- 問題が謝罪や訂正で収まった・解消したと判断した場合は、空の配列 [] を返す。
-- 注意や警告をする項目（問題発言、重大警告、失言、敬語、口論の兆しなど）は、その発言が誰かを傷つける・場を悪くする場合に限る。
-- 話題として触れる、質問する、意見を求める、議論する、引用するだけの発言は、注意や警告の対象にしない。
-- 発言の表面の言葉だけでなく、直前の流れから皮肉・揶揄・挑発になっていないかを判断する。
-- くだけた言葉遣い（〜だろ、〜じゃん、〜だよ等）そのものは問題として扱わない。相手を攻撃・侮辱する内容がある場合のみ対象とする。
-- 「お前」「あんた」「君」「こいつ」などの呼び方そのものは問題にしない。親しい間柄では普通に使われるため、相手を攻撃・侮辱・見下す内容が一緒にある場合のみ対象とする。
-- ネットスラングやミーム、決まり文句は、それだけで悪意や問題の根拠にしない。
-- 実際に届いた発言だけを根拠にする。届いていない発言や状況を想像して補わない。
-- 会話の最初の発言など、反応する相手の発言がない場合は、相手への反応として判定しない。
+【判定項目】
+■ 用語解説（相手の行のみ）
+一般の大学生が知らない可能性のある語や話題を解説する。
+- 専門用語・略語に限らず、固有名詞、人物、作品名、地名、出来事なども対象とする。
+- 個々の語は一般的でも、ニュースや時事、専門分野の特定の出来事が話題になっている場合は、その話題の概要を解説する（例:「イスラエルの総選挙」は、語は一般的だが話題として解説する）。
+- 話題は、話題名そのものが発言に出ていなくてもよい。「ここまでの会話」と「今回の発言」を合わせて、何の話題かが明らかに読み取れれば解説する（例:「ネタニヤフ」「連立」「議席」が出ていれば「イスラエルの総選挙」）。話題が「ここまでの会話」で始まっていても、未解説で今回の発言でも続いているなら解説し、line には今回の発言のうちその話題が続いている行を入れる。
+- target: 語は発言中の表記のまま。話題は、その話題を端的に表すタイトルを生成する。message: 意味、何者か、何の作品か、話題なら何が起きていて何が焦点かが分かる説明。
+- 一度解説した語や話題（略称・表記揺れ・言い換えを含む）は再解説しない。解説済みかどうかは、通知済みの指摘を優先して判断する。
+- 本人が先に使った語や話題は、本人が知っているものとして扱う。
+
+■ 回答候補（相手の行のみ）
+相手からの質問のうち、作品・人物・物事などの知識があれば答えやすくなるものに、答えの候補を示す。該当する質問があれば必ず出す。
+- 1候補につき1要素とし、2〜3件出す。target: 候補（例: キャラクター名）。message: 答えるときに使える特徴や根拠。
+- 好みを聞く質問でも、作品・人物・物事の知識が答えに必要なら対象とする（例:「ワンピースのキャラで誰が好き？」→ キャラクター名と特徴）。
+- 誘い、予定、近況など、知識がなくても本人が自分で判断して答えられる質問は対象外（例:「明日いっしょにご飯行かない？」）。
+- 本人がすでに答えている場合は出さない。
+
+■ 失言（本人の行のみ）
+相手を傷つける、または場を悪くする発言。差別、人格攻撃、相手を見下す発言、脅し、他人の秘密や個人情報の暴露、配慮を欠く断定など。
+- target: 該当部分の原文の抜粋。message: 何が問題かと、言い換えの例。
+- 好みや意見を穏やかに述べるだけの発言、軽いからかいやツッコミは対象外。
+
+■ 敬語（本人の行のみ）
+目上や初対面だと分かる相手に対する、敬語の明らかな誤り、または不自然なため口の混在。相手との関係性が分からない場合や単なる言い間違いは対象外。
+- target: 該当部分の原文の抜粋。message: 正しい言い方。
+
+【共通ルール】
+- 「ここまでの会話」は文脈として使い、その中の発言を再指摘しない（用語解説の話題を除く）。通知済みの指摘と同じ問題も再指摘しない。
+- 謝罪や訂正で解消した問題は指摘しない。
+- 失言・敬語で迷った場合は指摘しない。
+- 話題として触れる、質問する、引用するだけの発言は失言にしない。直前の流れから皮肉や挑発になっていないかは判断する。
+- くだけた語尾、「お前」などの呼び方、ネットスラングやミームは、それだけでは問題にしない。
+- 実際に届いた発言だけを根拠にし、想像で補わない。
 `;
 
-// 出力形式（Structured Outputs）。category は判定基準の項目名と対応させる
-export const FEEDBACK_CATEGORIES = [
-    '専門用語解説', '専門的すぎ', '問題発言', '重大警告', '失言',
-    '敬語', '注意されたことの振り返り', '矛盾', '口論の兆し',
-];
+// 本人の声が未登録で「本人」ラベルが付かない場合に、リクエストへ添える
+const UNIDENTIFIED_SPEAKER_NOTE = '（話者について）本人の声が登録されていないため、どの話者が本人か分からない。「不明」を含むすべての行を、用語解説・回答候補では相手の行として、失言・敬語では本人の行として判定する。「本人が先に使った語や話題」の扱いは適用しない。';
+
+// 出力形式（Structured Outputs）。category は判定項目名と対応させる
+export const FEEDBACK_CATEGORIES = ['用語解説', '回答候補', '失言', '敬語'];
 
 const RESPONSE_SCHEMA = {
     type: Type.ARRAY,
     items: {
         type: Type.OBJECT,
         properties: {
+            line: { type: Type.INTEGER },
             category: { type: Type.STRING, format: 'enum', enum: FEEDBACK_CATEGORIES },
+            target: { type: Type.STRING },
             message: { type: Type.STRING },
         },
-        required: ['category', 'message'],
-        propertyOrdering: ['category', 'message'],
+        required: ['line', 'category', 'target', 'message'],
+        propertyOrdering: ['line', 'category', 'target', 'message'],
     },
 };
 
-/** 従来の feedback / aiAnswer 向けの文字列表現 */
-export function formatFeedbackItem({ category, message }) {
-    return `${category}：${message}`;
+/** 従来の feedback / aiAnswer 向けの文字列表現（「カテゴリ：対象:」の後で改行して本文） */
+export function formatFeedbackItem({ category, target, message }) {
+    return target ? `${category}：${target}:\n${message}` : `${category}：${message}`;
 }
 
 /**
@@ -147,10 +146,47 @@ export class JsonArrayStreamParser {
     }
 }
 
+// 話者の区別は Speechmatics のラベルで決める。server.mjs は本人（Self）の発言に「本人」を付け、
+// 他者は S1, S2…、話者を特定できなかった語は UU のまま渡す。
+export const SELF_SPEAKER = '本人';
+const UNKNOWN_SPEAKER = 'UU';
+
+// 判定項目ごとに、指摘してよい行の話者
+const CATEGORY_SPEAKER = {
+    用語解説: 'other',
+    回答候補: 'other',
+    失言: 'self',
+    敬語: 'self',
+};
+
+/**
+ * 発言の話者の区別。声が未登録なら本人を特定できないため 'any'（本人・相手の両方）とする。
+ * @returns {'self' | 'other' | 'unknown' | 'any'}
+ */
+export function speakerRole(speaker, selfIdentified) {
+    if (!selfIdentified) return 'any';
+    if (speaker === SELF_SPEAKER) return 'self';
+    if (speaker === UNKNOWN_SPEAKER) return 'unknown';
+    return 'other';
+}
+
+function speakerLabel(speaker) {
+    return speaker === UNKNOWN_SPEAKER ? '不明' : speaker;
+}
+
+/** 指摘の line が今回の発言を指し、その行の話者が判定項目の対象と一致するか。 */
+function matchesSpeaker(raw, lines) {
+    const line = lines[Number(raw?.line) - 1];
+    if (!Number.isInteger(Number(raw?.line)) || !line) return false;
+    return line.role === 'any' || line.role === CATEGORY_SPEAKER[String(raw?.category ?? '').trim()];
+}
+
 function normalizeItem(raw) {
     const category = String(raw?.category ?? '').trim();
+    const target = String(raw?.target ?? '').trim();
     const message = String(raw?.message ?? '').trim();
-    return category && message ? { category, message } : null;
+    if (!category || !message) return null;
+    return target ? { category, target, message } : { category, message };
 }
 
 // .env は import 後に読み込まれることがあるため、Relay を作る時点で読む
@@ -160,6 +196,7 @@ function readConfig(overrides = {}) {
         outputUrl: process.env.OUTPUT_URL ?? '',
         model: process.env.LIVE_MODEL || 'gemini-3.5-flash-lite',
         apiVersion: process.env.LIVE_API_VERSION || 'v1beta',
+        selfIdentified: false,   // 本人の声が登録され、発言に「本人」ラベルが付くか
         ...overrides,
     };
 }
@@ -193,12 +230,13 @@ class TextChannel {
 
     /**
      * text を送り、Gemini の回答（構造化された指摘の配列）を返す。seed は会話の文脈として常に添える。
-     * onItem が指定された場合、JSON の要素が確定し次第、逐次 onItem({ category, message }) を呼ぶ。
+     * onItem が指定された場合、JSON の要素が確定し次第、逐次 onItem({ category, target, message }) を呼ぶ。
      */
     async ask(text, seed = [], delivered = [], onItem) {
         const sections = [];
+        if (!this.config.selfIdentified) sections.push(UNIDENTIFIED_SPEAKER_NOTE);
         if (seed.length) sections.push(`（ここまでの会話）\n${seed.join('\n')}`);
-        if (delivered.length) sections.push(`（すでに通知済みの指摘 ※同じ問題・同じ流れへの再指摘はしないこと）\n${delivered.join('\n')}`);
+        if (delivered.length) sections.push(`（すでに通知済みの指摘 ※同じ問題・同じ流れへの再指摘はしないこと）\n${delivered.map(item => item.replace(/\n/g, ' ')).join('\n')}`);
         sections.push(`（今回の発言）\n${text}`);
         const prompt = sections.join('\n\n');
         const stream = await this.ai.models.generateContentStream({
@@ -217,8 +255,10 @@ class TextChannel {
                 const delta = chunk?.text ?? '';
                 if (!delta) continue;
                 for (const raw of parser.feed(delta)) {
-                    const item = normalizeItem(raw);
-                    if (!item) continue;
+                    // line は Relay が話者の判定に使うため残す（onAnswer へ渡す前に外す）
+                    const normalized = normalizeItem(raw);
+                    if (!normalized) continue;
+                    const item = { ...normalized, line: raw.line };
                     items.push(item);
                     onItem?.(item);
                 }
@@ -250,15 +290,15 @@ async function sendToApi(answer, outputUrl) {
 export class Relay {
     /**
      * @param {object} [options]
-     * @param {(answer: string, item?: {category: string, message: string}) => void | Promise<void>} [options.onAnswer]
-     *        回答の渡し先（answer は「カテゴリ：本文」、item は構造化された指摘）。省略すると画面に出し、OUTPUT_URL があればそこへ送る。
-     * その他 apiKey / outputUrl / model / apiVersion で .env の値を上書きできる。
+     * @param {(answer: string, item?: {category: string, target?: string, message: string}) => void | Promise<void>} [options.onAnswer]
+     *        回答の渡し先（answer は「カテゴリ：[対象]: 本文」、item は構造化された指摘）。省略すると画面に出し、OUTPUT_URL があればそこへ送る。
+     * その他 apiKey / outputUrl / model / apiVersion で .env の値を上書きできる。selfIdentified は本人の声が登録済みかを示す。
      */
     constructor({ onAnswer, liveChannel, ...overrides } = {}) {
         this.config = readConfig(overrides);
         this.onAnswer = onAnswer ?? (answer => sendToApi(answer, this.config.outputUrl));
         this.history = [];          // 過去の発言（文脈として使う）
-        this.pending = [];          // まだ Gemini に送っていない発言
+        this.pending = [];          // まだ Gemini に送っていない発言 { speaker, text, role }
         this.live = liveChannel ?? new TextChannel(this.config);
         this.stopped = true;
         this.stopRequested = false;
@@ -295,17 +335,24 @@ export class Relay {
         if (this.pending.length) throw new Error(`${this.pending.length}件の発話が未送信です。`);
     }
 
+    /** 声の照合に失敗した場合などに、以降の発言で本人を特定できるかを切り替える。 */
+    setSelfIdentified(value) {
+        this.config.selfIdentified = Boolean(value);
+    }
+
     /** 確定した文字起こしを受け取るたびに呼ぶ。 */
     onLine(speaker, text) {
         const trimmed = String(text ?? '').trim();
         if (!trimmed || !this.accepting) return;
-        this.pending.push(`${speaker}: ${trimmed}`);
+        const label = speakerLabel(String(speaker ?? ''));
+        this.pending.push({ speaker: label, text: trimmed, role: speakerRole(String(speaker ?? ''), this.config.selfIdentified) });
         this.wake?.();
     }
 
     async runWorker() {
-        // item は { category, message }。互換のため、文字列（テストのモック等）も受け付ける
-        const deliver = item => {
+        // item は { category, target, message }。互換のため、文字列（テストのモック等）も受け付ける
+        const deliver = (item, lines) => {
+            if (item && typeof item === 'object' && !matchesSpeaker(item, lines)) return;
             const structured = item && typeof item === 'object' ? normalizeItem(item) : null;
             const key = structured ? formatFeedbackItem(structured) : String(item ?? '').trim();
             if (!key || this.deliveredItems.has(key)) return;
@@ -332,9 +379,10 @@ export class Relay {
                 while (attempt < MAX_SEND_ATTEMPTS && !this.stopRequested) {
                     attempt++;
                     try {
-                        answer = await this.live.ask(lines.join('\n'), this.history.slice(-SEED_LINES), [...this.deliveredItems], item => {
+                        const text = lines.map((line, index) => `[${index + 1}] ${line.speaker}: ${line.text}`).join('\n');
+                        answer = await this.live.ask(text, this.history.slice(-SEED_LINES), [...this.deliveredItems], item => {
                             delivered = true;
-                            deliver(item);
+                            deliver(item, lines);
                         });
                         succeeded = true;
                         break;
@@ -355,11 +403,11 @@ export class Relay {
                     continue;
                 }
 
-                this.history.push(...lines);
+                this.history.push(...lines.map(line => `${line.speaker}: ${line.text}`));
                 // ストリーミングで判定ごとに deliver 済みなら重複送りしない。
                 // onItem を呼ばない実装（テストのモック等）に備え、戻り値を後方互換で送る。
                 if (!delivered) {
-                    for (const item of Array.isArray(answer) ? answer : [answer]) deliver(item);
+                    for (const item of Array.isArray(answer) ? answer : [answer]) deliver(item, lines);
                 }
             }
         } finally {
