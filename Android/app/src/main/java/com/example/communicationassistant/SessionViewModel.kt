@@ -39,7 +39,7 @@ internal enum class Phase {
 internal data class SessionUiState(
     val phase: Phase = Phase.Idle,
     val result: SessionResult? = null,
-    val feedback: List<String> = emptyList(),
+    val feedback: List<FeedbackItem> = emptyList(),
     val error: String? = null,
     val voiceRegistered: Boolean = false,
     val enrolling: Boolean = false,
@@ -50,7 +50,7 @@ internal data class SessionUiState(
         val previous = result?.takeIf { it.id == next.id }
         val retained = if (previous != null) feedback else emptyList()
         val newWarning = next.warning?.takeUnless { it.speaker == previous?.warning?.speaker }
-        val incoming = listOfNotNull(next.aiAnswer) + next.feedback.orEmpty() + listOfNotNull(newWarning?.message())
+        val incoming = next.feedbackEntries() + listOfNotNull(newWarning?.let { FeedbackItem(FeedbackCategory.Balance, it.detail()) })
         return copy(result = next, feedback = (retained + incoming).distinct())
     }
 }
@@ -58,7 +58,7 @@ internal data class SessionUiState(
 internal data class ConversationLog(
     val startedAt: LocalDateTime,
     val result: SessionResult,
-    val feedback: List<String>,
+    val feedback: List<FeedbackItem>,
 )
 
 internal class SessionViewModel(application: Application) : AndroidViewModel(application) {
