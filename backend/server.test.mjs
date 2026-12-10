@@ -105,10 +105,10 @@ test('parses streamed JSON array chunks into items as soon as each object closes
 test('passes structured Gemini items to onAnswer and removes duplicates', async t => {
     const answers = [];
     t.mock.method(console, 'log', () => {});
-    const item = { category: '失言', message: '相手を見下す発言です。' };
+    const item = { category: '失言', target: '馬鹿だからわかんないか', message: '相手を見下す発言です。' };
     const liveChannel = {
         async connect() {},
-        async ask(text, seed, onItem) {
+        async ask(text, seed, delivered, onItem) {
             onItem(item);
             onItem({ ...item });
             return [item];
@@ -125,7 +125,35 @@ test('passes structured Gemini items to onAnswer and removes duplicates', async 
     relay.onLine('S1', 'こんにちは');
     for (let attempt = 0; answers.length === 0 && attempt < 150; attempt++) await pause(10);
     await relay.stop();
-    assert.deepEqual(answers, [['失言：相手を見下す発言です。', item]]);
+    assert.deepEqual(answers, [['失言：[馬鹿だからわかんないか]: 相手を見下す発言です。', item]]);
+});
+
+test('fills an empty target for items without one and formats the legacy string', async t => {
+    const answers = [];
+    t.mock.method(console, 'log', () => {});
+    const liveChannel = {
+        async connect() {},
+        async ask(text, seed, delivered, onItem) {
+            onItem({ category: '矛盾', message: ' 以前の発言と食い違っています。 ' });
+            onItem({ category: '専門用語解説', target: ' VIVANT ', message: 'TBS のドラマです。' });
+            return [];
+        },
+        close() {},
+    };
+    const relay = new Relay({
+        apiKey: 'test-key',
+        liveChannel,
+        onAnswer: (answer, structured) => answers.push([answer, structured]),
+    });
+
+    await relay.start();
+    relay.onLine('S1', 'VIVANT 見た？');
+    for (let attempt = 0; answers.length < 2 && attempt < 150; attempt++) await pause(10);
+    await relay.stop();
+    assert.deepEqual(answers, [
+        ['矛盾：以前の発言と食い違っています。', { category: '矛盾', target: '', message: '以前の発言と食い違っています。' }],
+        ['専門用語解説：[VIVANT]: TBS のドラマです。', { category: '専門用語解説', target: 'VIVANT', message: 'TBS のドラマです。' }],
+    ]);
 });
 
 test('returns feedbackItems alongside feedback and aiAnswer', async t => {
@@ -142,7 +170,7 @@ test('returns feedbackItems alongside feedback and aiAnswer', async t => {
     const { data: session } = await request('POST', '/sessions?mode=microphone');
     assert.deepEqual(session.feedbackItems, []);
 
-    const item = { category: '矛盾', message: '以前の発言と食い違っています。' };
+    const item = { category: '矛盾', target: '', message: '以前の発言と食い違っています。' };
     onAnswer('矛盾：以前の発言と食い違っています。', item);
     const { data } = await request('GET', `/sessions/${session.id}`);
     assert.deepEqual(data.feedbackItems, [item]);
