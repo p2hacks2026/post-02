@@ -1,12 +1,29 @@
 package com.example.communicationassistant
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -17,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.layout.ContentScale
@@ -32,21 +50,45 @@ import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.communicationassistant.palette.AppPalette
 import com.example.communicationassistant.palette.recordingTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.min
 import kotlin.math.roundToInt
 
 private val DisplayFont = FontFamily(Font(R.font.nikumaru))
 private val LabelFont = FontFamily(Font(R.font.corporate_logo_medium, FontWeight.Medium))
+private const val PressedScale = 0.95f
 private val PanelShape = RoundedCornerShape(20.dp)
 private val EndingSheetShape = RoundedCornerShape(topStart = 40.dp, topEnd = 40.dp)
 private val ConversationDate = DateTimeFormatter.ofPattern("yyyy / MM / dd  HH:mm", Locale.ROOT)
+
+private enum class ConversationPage { Home, Review, Recording }
+
+private data class ReviewContent(val title: String, val result: SessionResult, val feedback: List<String>)
+
+private const val PageTransitionMillis = 300
+
+// Figma: 画面遷移は 0.3 秒の Ease in and out。一覧→振り返りは左へ、戻りは右へ、録音終了は下へ抜ける。
+private fun pageTransition(from: ConversationPage, to: ConversationPage): ContentTransform {
+    val offset = tween<IntOffset>(PageTransitionMillis, easing = FastOutSlowInEasing)
+    val fade = tween<Float>(PageTransitionMillis, easing = FastOutSlowInEasing)
+    return when {
+        from == ConversationPage.Home && to == ConversationPage.Review ->
+            slideInHorizontally(offset) { it } togetherWith slideOutHorizontally(offset) { -it }
+        from == ConversationPage.Review && to == ConversationPage.Home ->
+            slideInHorizontally(offset) { -it } togetherWith slideOutHorizontally(offset) { it }
+        from == ConversationPage.Recording && to == ConversationPage.Review ->
+            (fadeIn(fade) togetherWith slideOutVertically(offset) { it }).apply { targetContentZIndex = -1f }
+        else -> fadeIn(fade) togetherWith fadeOut(fade)
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -78,63 +120,88 @@ internal fun ConversationScreen(
 
     Scaffold(containerColor = AppPalette.Cream, contentColor = AppPalette.Navy) { insets ->
         Box(Modifier.fillMaxSize().padding(insets)) {
-            if (recording) {
-                RecordingScreen(state, onStop = stop)
-            } else if (reviewResult != null) {
-                key(reviewResult.id) {
-                    HistoryDetailScreen(
-                        title = reviewLog?.startedAt?.format(ConversationDate) ?: "会話の振り返り",
-                        result = reviewResult,
-                        feedback = if (completedResult != null) state.feedback else reviewLog?.feedback.orEmpty(),
-                        onBack = closeReview,
-                    )
-                }
-            } else {
-                Column(
-                    Modifier.widthIn(max = 520.dp).fillMaxSize()
-                        .align(Alignment.TopCenter).padding(top = 38.dp),
-                ) {
-                    val title = when (state.phase) {
-                        Phase.Connecting -> "接続中"
-                        Phase.Recording -> "声を録音中"
-                        Phase.Finishing -> "登録中"
-                        else -> "会話開始"
-                    }
-                    ConversationButton(
-                        title = title,
-                        hint = "タップで録音終了".takeIf { state.phase == Phase.Recording },
-                        onClick = { if (active) stop() else start(false) },
-                        enabled = state.phase != Phase.Finishing,
-                        active = active,
-                        showStartSymbol = !active,
-                        modifier = Modifier.padding(horizontal = 14.dp),
-                    )
-                    Column(
-                        Modifier.fillMaxWidth().weight(1f).persistentVerticalScroll(homeScroll, endInset = 19.dp)
-                            .padding(horizontal = 39.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Spacer(Modifier.height(28.dp))
-                        if (active && state.enrolling) {
-                            Text("静かな場所で一人で約20秒話してください。")
-                        } else if (!active) {
-                            Text("過去の会話", fontSize = 19.sp, fontFamily = DisplayFont)
-                            if (error != null) Notice(error, urgent = true)
-                            if (state.enrolling && state.phase == Phase.Complete) {
-                                Notice("自分の声を登録しました", urgent = false)
-                            }
-                            if (state.history.isEmpty()) {
-                                Text("会話の記録はまだありません。", style = MaterialTheme.typography.bodyMedium)
-                            }
-                            state.history.forEach { log ->
-                                ConversationCard(
-                                    title = log.startedAt.format(ConversationDate),
-                                    onClick = { selectedLogId = log.result.id },
-                                )
-                            }
-                            TextButton(onClick = { showVoiceProfile = true }) { Text("自分の声") }
+            val screen = when {
+                recording -> ConversationPage.Recording
+                reviewResult != null -> ConversationPage.Review
+                else -> ConversationPage.Home
+            }
+            val currentReview = reviewResult?.let {
+                ReviewContent(
+                    title = reviewLog?.startedAt?.format(ConversationDate) ?: "会話の振り返り",
+                    result = it,
+                    feedback = if (completedResult != null) state.feedback else reviewLog?.feedback.orEmpty(),
+                )
+            }
+            // 退場アニメーション中も直前の振り返り内容を表示し続ける
+            val lastReview = remember { arrayOfNulls<ReviewContent>(1) }
+            if (currentReview != null) lastReview[0] = currentReview
+
+            AnimatedContent(
+                targetState = screen,
+                modifier = Modifier.fillMaxSize(),
+                transitionSpec = { pageTransition(initialState, targetState) },
+                label = "conversationPage",
+            ) { page ->
+                when (page) {
+                    ConversationPage.Recording -> RecordingScreen(state, onStop = stop)
+                    ConversationPage.Review -> (currentReview ?: lastReview[0])?.let { review ->
+                        key(review.result.id) {
+                            HistoryDetailScreen(
+                                title = review.title,
+                                result = review.result,
+                                feedback = review.feedback,
+                                onBack = closeReview,
+                            )
                         }
-                        Spacer(Modifier.height(8.dp))
+                    }
+                    ConversationPage.Home -> Box(Modifier.fillMaxSize()) {
+                        Column(
+                            Modifier.widthIn(max = 520.dp).fillMaxSize()
+                                .align(Alignment.TopCenter).padding(top = 38.dp),
+                        ) {
+                            val title = when (state.phase) {
+                                Phase.Connecting -> "接続中"
+                                Phase.Recording -> "声を録音中"
+                                Phase.Finishing -> "登録中"
+                                else -> "会話開始"
+                            }
+                            ConversationButton(
+                                title = title,
+                                hint = "タップで録音終了".takeIf { state.phase == Phase.Recording },
+                                onClick = { if (active) stop() else start(false) },
+                                enabled = state.phase != Phase.Finishing,
+                                active = active,
+                                showStartSymbol = !active,
+                                modifier = Modifier.padding(horizontal = 14.dp),
+                            )
+                            Column(
+                                Modifier.fillMaxWidth().weight(1f).persistentVerticalScroll(homeScroll, endInset = 19.dp)
+                                    .padding(horizontal = 39.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Spacer(Modifier.height(28.dp))
+                                if (active && state.enrolling) {
+                                    Text("静かな場所で一人で約20秒話してください。")
+                                } else if (!active) {
+                                    Text("過去の会話", fontSize = 19.sp, fontFamily = DisplayFont)
+                                    if (error != null) Notice(error, urgent = true)
+                                    if (state.enrolling && state.phase == Phase.Complete) {
+                                        Notice("自分の声を登録しました", urgent = false)
+                                    }
+                                    if (state.history.isEmpty()) {
+                                        Text("会話の記録はまだありません。", style = MaterialTheme.typography.bodyMedium)
+                                    }
+                                    state.history.forEach { log ->
+                                        ConversationCard(
+                                            title = log.startedAt.format(ConversationDate),
+                                            onClick = { selectedLogId = log.result.id },
+                                        )
+                                    }
+                                    TextButton(onClick = { showVoiceProfile = true }) { Text("自分の声") }
+                                }
+                                Spacer(Modifier.height(8.dp))
+                            }
+                        }
                     }
                 }
             }
@@ -253,12 +320,22 @@ private fun ConversationButton(
     showStartSymbol: Boolean = false,
     elapsed: String? = null,
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    // Figma: 押下で 0.18 秒の Bouncy な縮小（Smart animate）
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed) PressedScale else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "buttonPress",
+    )
+    val bounce = Modifier.graphicsLayer { scaleX = pressScale; scaleY = pressScale }
+
     if (showStartSymbol) {
         Image(
             painterResource(R.drawable.phone_start),
             contentDescription = title,
-            modifier = modifier.fillMaxWidth().aspectRatio(384.4f / 138.4f)
-                .clickable(role = Role.Button, onClick = onClick),
+            modifier = modifier.then(bounce).fillMaxWidth().aspectRatio(384.4f / 138.4f)
+                .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick),
         )
         return
     }
@@ -266,11 +343,12 @@ private fun ConversationButton(
     Surface(
         onClick = onClick,
         enabled = enabled,
+        interactionSource = interaction,
         color = if (active) AppPalette.Peach else AppPalette.Coral,
         contentColor = if (active) AppPalette.Navy else AppPalette.Cream,
         shape = RoundedCornerShape(75.dp),
         shadowElevation = 4.dp,
-        modifier = modifier.fillMaxWidth().heightIn(min = 127.dp)
+        modifier = modifier.then(bounce).fillMaxWidth().heightIn(min = 127.dp)
             .semantics {
                 if (elapsed != null) contentDescription = title else liveRegion = LiveRegionMode.Polite
             },
@@ -424,6 +502,17 @@ private fun SpeechBalance(
     val selfShare = (speakers.firstOrNull { it.id == 0 }?.share ?: 0.0).coerceIn(0.0, 1.0)
     val otherShare = speakers.filter { it.id != 0 }.sumOf { it.share }.coerceIn(0.0, 1.0)
     val barHeight = if (reviewing) 26.dp else 30.dp
+    // Figma: 0.1 秒後に Ease out 0.4 秒で伸び、Bouncy に最終値へ戻る。以降の更新はバウンスで追従する。
+    val fill = remember { Animatable(0f) }
+    LaunchedEffect(hasSpeech, selfShare) {
+        if (!hasSpeech) return@LaunchedEffect
+        val target = selfShare.toFloat()
+        if (fill.value == 0f && target > 0f) {
+            delay(100)
+            fill.animateTo((target * 1.15f).coerceAtMost(1f), tween(400, easing = LinearOutSlowInEasing))
+        }
+        fill.animateTo(target, spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow))
+    }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (reviewing) {
             Text("会話比率", style = MaterialTheme.typography.titleMedium, fontFamily = DisplayFont)
@@ -439,7 +528,7 @@ private fun SpeechBalance(
                     .semantics { contentDescription = "発話割合" },
             ) {
                 drawRect(AppPalette.Peach)
-                val divider = size.width * selfShare.toFloat()
+                val divider = size.width * fill.value.coerceIn(0f, 1f)
                 val wave = min(4.dp.toPx(), min(divider, size.width - divider))
                 drawPath(
                     Path().apply {
