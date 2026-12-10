@@ -82,6 +82,7 @@ export function createBackend({
     analyzeAudio, streamAudio, relayEnabled = true,
     relayFactory = options => new Relay(options),
     geminiApiKey = process.env.AI_API_KEY?.trim(),
+    checks,
 } = {}) {
     const sessions = new Map();
     const microphoneAvailable = Boolean(analyzeAudio || streamAudio);

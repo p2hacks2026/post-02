@@ -1,7 +1,5 @@
 // relay.mjs — 確定した文字起こしを Gemini（generateContent / テキスト応答）に送り、回答を受け取る版
 
-import { createInterface } from 'node:readline';
-import { pathToFileURL } from 'node:url';
 import { GoogleGenAI } from '@google/genai';
 
 // ========== 設定 ==========
@@ -201,6 +199,7 @@ export class Relay {
         this.accepting = false;
         this.wake = null;
         this.worker = null;
+        this.deliveredItems = new Set();   // 送信済みの検出（重複送信を防ぐ）
     }
 
     async start() {
@@ -240,8 +239,11 @@ export class Relay {
 
     async runWorker() {
         const deliver = item => {
+            const key = String(item ?? '').trim();
+            if (!key || this.deliveredItems.has(key)) return;
+            this.deliveredItems.add(key);
             Promise.resolve()
-                .then(() => this.onAnswer(item))
+                .then(() => this.onAnswer(key))
                 .catch(error => console.error(`[回答処理エラー] ${error?.name ?? ''} ${error?.message ?? error}`.trim()));
         };
         try {
@@ -321,35 +323,4 @@ export async function probeGemini(overrides = {}, timeoutMs = 10_000) {
     }
 }
 
-// ========== 動作確認用: 標準入力から文字起こしを受け取る ==========
-//   S1: 今回の分析は因子分析を使いました。   … 発言（話者名: 文字）
-//   /quit                                     … 終了
-async function main() {
-    try { process.loadEnvFile(); } catch { /* .env が無ければ環境変数だけを使う */ }
-    const relay = new Relay();
-    await relay.start();
-    console.log('話者名: 文字 の形で入力してください（話者名を省くと S1）。/quit で終了\n');
-    const input = createInterface({ input: process.stdin });
-    const onSigint = () => input.close();
-    process.once('SIGINT', onSigint);
-    try {
-        for await (const line of input) {
-            const cmd = line.trim();
-            if (cmd === '/quit') break;
-            const m = /^([^:：]{1,10})[:：]\s*(.+)$/.exec(cmd);
-            const [speaker, text] = m ? [m[1], m[2]] : ['S1', cmd];
-            relay.onLine(speaker, text);
-        }
-    } finally {
-        process.off('SIGINT', onSigint);
-        input.close();
-    }
-    await relay.stop();
-}
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-    main().catch(error => {
-        console.error(error.message);
-        process.exitCode = 1;
-    });
-}

@@ -381,3 +381,6 @@ crashlytics-build.properties
 /[Aa]ssets/[Ss]treamingAssets/aa/*
 
 # End of https://www.toptal.com/developers/gitignore/api/python,unity,node
+
+# すずきが自分の環境でテスト用の音声を入れているフォルダ　間違ってコミットしないように除外しておきます
+/tools

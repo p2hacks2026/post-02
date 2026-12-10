@@ -1,6 +1,6 @@
 # CommunicationAssistant バックエンド API 仕様
 
-会話支援アプリのバックエンド HTTP API。Android クライアントから録音音声（PCM）を受け取り、Speechmatics（または OpenAI）で文字起こし・話者分離した結果と、Gemini Live による会話フィードバック（`aiAnswer`）を返す。
+会話支援アプリのバックエンド HTTP API。Android クライアントから録音音声（PCM）を受け取り、Speechmatics（または OpenAI）で文字起こし・話者分離した結果と、Gemini による会話フィードバック（`aiAnswer` / `feedback`）を返す。
 
 - **ベース URL**: `https://communicationassistant.fly.dev`
 - **認証**: なし（公開 API）。外部サービス用の API キーはサーバ側の環境変数（`SPEECHMATICS_API_KEY` / `OPENAI_API_KEY` / `AI_API_KEY`）で管理する。
@@ -50,7 +50,7 @@ Speechmatics と Gemini へ**実際に接続**し、それぞれの到達可否�
 {
   "server": "ok",
   "speechmatics": { "configured": true, "ok": true, "error": null },
-  "gemini": { "configured": true, "ok": true, "error": null, "model": "gemini-3.8-live" },
+  "gemini": { "configured": true, "ok": true, "error": null, "model": "gemini-3.5-flash-lite" },
   "checkedAt": "2026-12-09T00:00:00.000Z"
 }
 ```
@@ -138,7 +138,10 @@ PCM 音声チャンクを 1 個送る。`sequence` は 0 から始まる連番�
   "partialTranscript": "途中の文字",
   "partialIsSelf": false,
   "voiceProfile": ["identifier1"],
-  "aiAnswer": "Gemini の回答",
+  "aiAnswer": "Gemini の回答（直近の1件）",
+  "feedback": [
+    "（例）失言：学力や知識を基準にして相手を「奴」と呼ぶ発言は、侮辱的と受け取られる可能性があります。"
+  ],
   "speakers": [
     { "speaker": 0, "seconds": 10.5, "turns": 2, "share": 0.84 }
   ],
@@ -160,7 +163,8 @@ PCM 音声チャンクを 1 個送る。`sequence` は 0 から始まる連番�
 | `partialTranscript` | string | 認識途中の文字起こし（リアルタイム時のみ） |
 | `partialIsSelf` | boolean \| undefined | 途中の話者が本人（Self）か |
 | `voiceProfile` | string[] \| undefined | 登録された話者識別子（`complete` 時のみ） |
-| `aiAnswer` | string | Gemini Live の回答（「なし」の場合は空文字） |
+| `aiAnswer` | string | Gemini の回答（直近の1件。「なし」の場合は空文字） |
+| `feedback` | string[] | Gemini による会話フィードバックの履歴。検出された判定項目を順に保持し、重複は排除される |
 | `speakers` | object[] | 話者別の統計（発話時間降順） |
 | `speakers[].speaker` | number | 話者番号。**0 = 本人（Self）**、1〜 = 他者 |
 | `speakers[].seconds` | number | 発話秒数 |
@@ -203,4 +207,4 @@ recording ──(POST /finish)──> processing ──> complete
 - アイドル状態のセッションは 5 分で破棄される。
 - 録音は最大 5 分。声の登録は 5〜30 秒。
 - 音声データは永続保存されない（Speechmatics へストリーム送信されるか、OpenAI 経路でメモリ上に一時保持されるのみ）。
-- `aiAnswer`（Gemini 機能）はサーバが `AI_API_KEY` を保持している場合のみ有効。現在のプロンプトは「不適切な発言へのコメント／なければ『なし』」を返す。
+- `aiAnswer`（Gemini 機能）はサーバが `AI_API_KEY` を保持している場合のみ有効。プロンプトの判定基準に該当する発言がある場合のみコメントを返し、該当しなければ空文字を返す。検出したフィードバックはすべて `feedback` 配列に蓄積される。
