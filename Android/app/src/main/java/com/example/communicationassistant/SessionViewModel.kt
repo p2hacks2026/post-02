@@ -14,13 +14,21 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.roundToLong
 import org.json.JSONException
+
+internal const val REALTIME_PENDING_CHUNKS = 120
+internal const val BATCH_PENDING_CHUNKS = 30
+private const val MAX_SEND_RETRIES = 2
+private const val RETRY_BACKOFF_MS = 200L
 
 internal enum class Phase {
     Idle, Connecting, Recording, Finishing, Complete, Failed;
@@ -160,7 +168,9 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
         enroll: Boolean,
         stop: AtomicBoolean,
     ) = coroutineScope {
-        val pending = Channel<ByteArray>(capacity = if (session.realtime) 48 else 12)
+        val pending = Channel<ByteArray>(
+            capacity = if (session.realtime) REALTIME_PENDING_CHUNKS else BATCH_PENDING_CHUNKS,
+        )
         launch(Dispatchers.IO) {
             try {
                 val enqueue: (ByteArray) -> Unit = { chunk ->
@@ -176,20 +186,24 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
                 pending.close()
             }
         }
-        var sequence = 0
-        var notifiedSpeaker: Int? = null
-        for (chunk in pending) {
-            val result = client.send(session.id, sequence++, chunk)
-            mutableState.update { it.withResult(result) }
-            check(result.status != "failed") { result.error ?: "文字起こしが中断されました。" }
-            if (!enroll && !stop.get()) {
-                val warning = result.warning
-                if (warning == null) {
-                    notifiedSpeaker = null
-                } else if (warning.speaker != notifiedSpeaker && notifications.post(warning.message())) {
-                    notifiedSpeaker = warning.speaker
-                }
-            }
+        withContext(Dispatchers.IO) {
+            var notifiedSpeaker: Int? = null
+            uploadAudioStream(
+                pending = pending,
+                sendChunk = { sequence, pcm -> client.send(session.id, sequence, pcm) },
+                fetchStatus = { client.status(session.id) },
+                onResult = { result ->
+                    mutableState.update { it.withResult(result) }
+                    if (!enroll && !stop.get() && result.status != "failed") {
+                        val warning = result.warning
+                        if (warning == null) {
+                            notifiedSpeaker = null
+                        } else if (warning.speaker != notifiedSpeaker && notifications.post(warning.message())) {
+                            notifiedSpeaker = warning.speaker
+                        }
+                    }
+                },
+            )
         }
     }
 
@@ -204,5 +218,91 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
         stopping?.set(true)
         scope.cancel()
         super.onCleared()
+    }
+}
+
+internal suspend fun uploadAudioStream(
+    pending: ReceiveChannel<ByteArray>,
+    maxChunkBytes: Int = PCM_BYTES_PER_SECOND,
+    sendChunk: suspend (sequence: Int, pcm: ByteArray) -> SessionResult,
+    fetchStatus: suspend () -> SessionResult,
+    onResult: (SessionResult) -> Unit,
+    retryDelayMs: Long = RETRY_BACKOFF_MS,
+) {
+    var sequence = 0
+    var sentBytes = 0L
+    var carry: ByteArray? = null
+    while (true) {
+        val first = carry?.also { carry = null } ?: pending.receiveCatching().getOrNull() ?: break
+        val payload = drainUpTo(first, pending, maxChunkBytes) { leftover -> carry = leftover }
+        val expectedBytes = sentBytes + payload.size
+        val result = sendWithRetry(
+            sequence = sequence,
+            payload = payload,
+            expectedBytes = expectedBytes,
+            sendChunk = sendChunk,
+            fetchStatus = fetchStatus,
+            retryDelayMs = retryDelayMs,
+        )
+        sequence++
+        sentBytes = expectedBytes
+        onResult(result)
+        check(result.status != "failed") { result.error ?: "文字起こしが中断されました。" }
+    }
+}
+
+private fun drainUpTo(
+    first: ByteArray,
+    pending: ReceiveChannel<ByteArray>,
+    maxChunkBytes: Int,
+    onLeftover: (ByteArray) -> Unit,
+): ByteArray {
+    if (first.size >= maxChunkBytes) return first
+    val batch = ArrayList<ByteArray>(4)
+    batch.add(first)
+    var totalBytes = first.size
+    while (totalBytes < maxChunkBytes) {
+        val next = pending.tryReceive().getOrNull() ?: break
+        if (totalBytes + next.size > maxChunkBytes) {
+            onLeftover(next)
+            break
+        }
+        batch.add(next)
+        totalBytes += next.size
+    }
+    if (batch.size == 1) return first
+    val merged = ByteArray(totalBytes)
+    var offset = 0
+    for (part in batch) {
+        part.copyInto(merged, destinationOffset = offset)
+        offset += part.size
+    }
+    return merged
+}
+
+private suspend fun sendWithRetry(
+    sequence: Int,
+    payload: ByteArray,
+    expectedBytes: Long,
+    sendChunk: suspend (sequence: Int, pcm: ByteArray) -> SessionResult,
+    fetchStatus: suspend () -> SessionResult,
+    retryDelayMs: Long,
+): SessionResult {
+    var attempt = 0
+    while (true) {
+        try {
+            return sendChunk(sequence, payload)
+        } catch (conflict: HttpStatusException) {
+            if (conflict.code == 409 && attempt > 0) {
+                val status = fetchStatus()
+                val receivedBytes = (status.receivedSeconds * PCM_BYTES_PER_SECOND).roundToLong()
+                if (receivedBytes == expectedBytes) return status
+            }
+            throw conflict
+        } catch (error: IOException) {
+            if (attempt >= MAX_SEND_RETRIES) throw error
+            attempt++
+            if (retryDelayMs > 0) delay(retryDelayMs * attempt)
+        }
     }
 }

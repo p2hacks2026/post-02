@@ -31,7 +31,9 @@ internal data class SessionResult(
     val aiAnswer: String? = null,
 )
 
-internal class SessionClient {
+internal class HttpStatusException(val code: Int, message: String) : IllegalStateException(message)
+
+internal class SessionClient(private val baseUrl: String = DEPLOYED_SERVER_URL) {
     suspend fun start(enroll: Boolean, voiceProfile: String?) = request(
         "POST", "/sessions?mode=${if (enroll) "enroll" else "microphone"}",
         voiceProfile?.let { JSONObject().put("voiceProfile", JSONArray(it)).toString().toByteArray() },
@@ -50,11 +52,11 @@ internal class SessionClient {
         contentType: String = "application/octet-stream",
     ): SessionResult =
         withContext(Dispatchers.IO) {
-            val connection = URI(DEPLOYED_SERVER_URL + path).toURL().openConnection() as HttpURLConnection
+            val connection = URI(baseUrl + path).toURL().openConnection() as HttpURLConnection
             try {
                 connection.requestMethod = method
-                connection.connectTimeout = 5_000
-                connection.readTimeout = 5_000
+                connection.connectTimeout = 10_000
+                connection.readTimeout = 10_000
                 connection.instanceFollowRedirects = false
                 connection.setRequestProperty("Accept", "application/json")
                 if (body != null) {
@@ -67,12 +69,15 @@ internal class SessionClient {
                 if (code !in 200..299) {
                     val error = connection.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
                     val message = error?.let { runCatching { JSONObject(it).optString("error") }.getOrNull() }
-                    throw IllegalStateException(message?.takeIf { it.isNotBlank() } ?: "サーバーエラー (HTTP $code)")
+                    throw HttpStatusException(code, message?.takeIf { it.isNotBlank() } ?: "サーバーエラー (HTTP $code)")
                 }
                 val json = connection.inputStream.bufferedReader(Charsets.UTF_8).use { JSONObject(it.readText()) }
                 parseResult(json)
-            } finally {
+            } catch (error: HttpStatusException) {
+                throw error
+            } catch (error: Throwable) {
                 connection.disconnect()
+                throw error
             }
         }
 

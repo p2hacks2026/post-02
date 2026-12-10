@@ -10,7 +10,8 @@ import kotlinx.coroutines.ensureActive
 internal const val MAX_RECORDING_SECONDS = 300
 private const val SAMPLE_RATE = 16_000
 private const val READ_SAMPLES = SAMPLE_RATE / 10
-private const val BYTES_PER_CHUNK = SAMPLE_RATE * 2
+internal const val PCM_BYTES_PER_SECOND = SAMPLE_RATE * 2
+private const val BYTES_PER_CHUNK = PCM_BYTES_PER_SECOND
 
 @SuppressLint("MissingPermission") // The activity requests RECORD_AUDIO before starting this path.
 internal suspend fun captureMicrophone(
