@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import test from 'node:test';
 import { setTimeout as pause } from 'node:timers/promises';
 import { BYTES_PER_SECOND, summarize, wav } from './analysis.mjs';
-import { JsonArrayStreamParser, Relay } from './relay.mjs';
+import { JsonArrayStreamParser, Relay, speakerRole } from './relay.mjs';
 import { createBackend, getBackendMode } from './server.mjs';
 import { openSpeechmatics } from './speechmatics.mjs';
 
@@ -17,7 +17,7 @@ test('retries a failed Gemini send and drains the queued utterance before stoppi
         async connect() {},
         async ask(text) {
             calls++;
-            assert.equal(text, 'S1: こんにちは');
+            assert.equal(text, '[1] S1: こんにちは');
             if (calls === 1) throw new Error('temporary failure');
             return '回答';
         },
@@ -90,14 +90,14 @@ test('treats a non-success OUTPUT_URL response as a failed delivery', async t =>
 test('parses streamed JSON array chunks into items as soon as each object closes', () => {
     const parser = new JsonArrayStreamParser();
     const json = JSON.stringify([
-        { category: '失言', message: '括弧 } や "引用" を含む\\文' },
-        { category: '矛盾', message: '二件目' },
+        { category: '失言', target: '括弧 } や "引用"', message: '括弧 } や "引用" を含む\\文' },
+        { category: '用語解説', target: 'RAM', message: '二件目' },
     ]);
     const items = [];
     for (let i = 0; i < json.length; i += 3) items.push(...parser.feed(json.slice(i, i + 3)));
     assert.deepEqual(items, [
-        { category: '失言', message: '括弧 } や "引用" を含む\\文' },
-        { category: '矛盾', message: '二件目' },
+        { category: '失言', target: '括弧 } や "引用"', message: '括弧 } や "引用" を含む\\文' },
+        { category: '用語解説', target: 'RAM', message: '二件目' },
     ]);
     assert.deepEqual(new JsonArrayStreamParser().feed('[]'), []);
 });
@@ -105,10 +105,10 @@ test('parses streamed JSON array chunks into items as soon as each object closes
 test('passes structured Gemini items to onAnswer and removes duplicates', async t => {
     const answers = [];
     t.mock.method(console, 'log', () => {});
-    const item = { category: '失言', message: '相手を見下す発言です。' };
+    const item = { line: 1, category: '失言', target: '頭悪いね', message: '相手を見下す発言です。' };
     const liveChannel = {
         async connect() {},
-        async ask(text, seed, onItem) {
+        async ask(text, seed, delivered, onItem) {
             onItem(item);
             onItem({ ...item });
             return [item];
@@ -125,7 +125,86 @@ test('passes structured Gemini items to onAnswer and removes duplicates', async 
     relay.onLine('S1', 'こんにちは');
     for (let attempt = 0; answers.length === 0 && attempt < 150; attempt++) await pause(10);
     await relay.stop();
-    assert.deepEqual(answers, [['失言：相手を見下す発言です。', item]]);
+    assert.deepEqual(answers, [['失言：頭悪いね:\n相手を見下す発言です。', { category: '失言', target: '頭悪いね', message: '相手を見下す発言です。' }]]);
+});
+
+test('delivers feedback only for the speakers each category targets', async t => {
+    t.mock.method(console, 'log', () => {});
+    // 今回の発言: [1] S1 / [2] 本人 / [3] UU
+    const items = [
+        { line: 1, category: '用語解説', target: 'RAG', message: '外部情報を検索して回答に使う手法。' },
+        { line: 1, category: '失言', target: '頭悪いね', message: '相手を見下す発言。' },
+        { line: 2, category: '敬語', target: '参られた', message: '「いらっしゃった」が適切。' },
+        { line: 2, category: '回答候補', target: 'ルフィ', message: '主人公。' },
+        { line: 3, category: '失言', target: 'うるさい', message: '強い言い方。' },
+        { line: 9, category: '用語解説', target: '範囲外', message: '存在しない行。' },
+        { category: '用語解説', target: '行なし', message: 'line がない。' },
+    ];
+    const run = async selfIdentified => {
+        const answers = [];
+        let prompt;
+        const liveChannel = {
+            async connect() {},
+            async ask(text, seed, delivered, onItem) {
+                prompt = text;
+                items.forEach(item => onItem(item));
+                return items;
+            },
+            close() {},
+        };
+        const relay = new Relay({ apiKey: 'test-key', liveChannel, selfIdentified, onAnswer: (_, item) => answers.push(item) });
+        await relay.start();
+        relay.pending.push(
+            { speaker: 'S1', text: 'RAG も知らないの？頭悪いね', role: speakerRole('S1', selfIdentified) },
+            { speaker: '本人', text: '田中さんが参られたんですね', role: speakerRole('本人', selfIdentified) },
+            { speaker: '不明', text: 'うるさい', role: speakerRole('UU', selfIdentified) },
+        );
+        relay.wake?.();
+        for (let attempt = 0; !prompt && attempt < 150; attempt++) await pause(10);
+        await pause(20);
+        await relay.stop();
+        return { prompt, categories: answers.map(item => `${item.category}:${item.target}`) };
+    };
+    const identified = await run(true);
+    assert.equal(identified.prompt, '[1] S1: RAG も知らないの？頭悪いね\n[2] 本人: 田中さんが参られたんですね\n[3] 不明: うるさい');
+    assert.deepEqual(identified.categories, ['用語解説:RAG', '敬語:参られた']);
+    assert.deepEqual((await run(false)).categories, ['用語解説:RAG', '失言:頭悪いね', '敬語:参られた', '回答候補:ルフィ', '失言:うるさい']);
+});
+
+test('keeps line from the Gemini stream so speaker filtering works end to end', async t => {
+    t.mock.method(console, 'log', () => {});
+    const answers = [];
+    const relay = new Relay({ apiKey: 'test-key', selfIdentified: true, onAnswer: (answer, item) => answers.push([answer, item]) });
+    const json = JSON.stringify([
+        { line: 1, category: '用語解説', target: 'RAG', message: '検索で回答を補う手法。' },
+        { line: 1, category: '失言', target: '頭悪いね', message: '相手を見下す発言。' },
+    ]);
+    relay.live.ai.models.generateContentStream = async () => (async function* () {
+        for (let i = 0; i < json.length; i += 7) yield { text: json.slice(i, i + 7) };
+    })();
+    await relay.start();
+    relay.onLine('S1', 'RAG も知らないの？頭悪いね');
+    for (let attempt = 0; answers.length === 0 && attempt < 150; attempt++) await pause(10);
+    await pause(20);
+    await relay.stop();
+    assert.deepEqual(answers, [['用語解説：RAG:\n検索で回答を補う手法。', { category: '用語解説', target: 'RAG', message: '検索で回答を補う手法。' }]]);
+});
+
+test('labels speakers from Speechmatics strictly', () => {
+    assert.equal(speakerRole('本人', true), 'self');
+    assert.equal(speakerRole('S1', true), 'other');
+    assert.equal(speakerRole('UU', true), 'unknown');
+    assert.equal(speakerRole('S1', false), 'any');
+    assert.equal(speakerRole('UU', false), 'any');
+});
+
+test('treats every speaker as both roles after the voice match fails', () => {
+    const relay = new Relay({ apiKey: 'test-key', selfIdentified: true });
+    relay.accepting = true;
+    relay.onLine('S1', '照合前');
+    relay.setSelfIdentified(false);
+    relay.onLine('S1', '照合失敗後');
+    assert.deepEqual(relay.pending.map(line => line.role), ['other', 'any']);
 });
 
 test('returns feedbackItems alongside feedback and aiAnswer', async t => {
@@ -142,12 +221,12 @@ test('returns feedbackItems alongside feedback and aiAnswer', async t => {
     const { data: session } = await request('POST', '/sessions?mode=microphone');
     assert.deepEqual(session.feedbackItems, []);
 
-    const item = { category: '矛盾', message: '以前の発言と食い違っています。' };
-    onAnswer('矛盾：以前の発言と食い違っています。', item);
+    const item = { category: '用語解説', target: 'RAM', message: 'コンピューターの作業用メモリです。' };
+    onAnswer('用語解説：RAM:\nコンピューターの作業用メモリです。', item);
     const { data } = await request('GET', `/sessions/${session.id}`);
     assert.deepEqual(data.feedbackItems, [item]);
-    assert.deepEqual(data.feedback, ['矛盾：以前の発言と食い違っています。']);
-    assert.equal(data.aiAnswer, '矛盾：以前の発言と食い違っています。');
+    assert.deepEqual(data.feedback, ['用語解説：RAM:\nコンピューターの作業用メモリです。']);
+    assert.equal(data.aiAnswer, '用語解説：RAM:\nコンピューターの作業用メモリです。');
 });
 
 test('describes Gemini as active only when both realtime API keys are configured', () => {

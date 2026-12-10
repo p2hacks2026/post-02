@@ -141,6 +141,7 @@ export function createBackend({
                 session.status = 'complete';
             },
             warning(message) { session.error = message; },
+            selfUnidentified() { session.relay?.setSelfIdentified?.(false); },
             error(message) {
                 session.partialTranscript = '';
                 session.partialIsSelf = false;
@@ -245,6 +246,7 @@ export function createBackend({
 
             if (mode === 'microphone' && streamAudio && relayEnabled && geminiApiKey) {
                 session.relay = relayFactory({
+                    selfIdentified: Boolean(identifiers),   // 声が未登録なら「本人」ラベルが付かない
                     onAnswer(answer, structured) {
                         const item = String(answer ?? '').trim();
                         if (!item || item === 'なし') return;
