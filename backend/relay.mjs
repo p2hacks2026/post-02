@@ -44,7 +44,7 @@ function errorMessage(error) {
 
 const SYSTEM_PROMPT = `あなたは、リアルタイムの会話を見守る、コミュニケーション支援AIです。
 あなたの役割は、会話の内容を分析し、必要に応じて情報の解説や注意喚起を行うことです。
-判定基準に沿って、指摘を JSON 配列で出力してください。各要素は category（判定項目名）、target（指摘の対象）、message（コメント）を持ちます。message は1文で簡潔に書き、括弧書きの補足は付けないでください。
+判定基準に沿って、指摘を JSON 配列で出力してください。各要素は category（判定項目名）と message（コメント）を持ちます。message は1文で簡潔に書き、括弧書きの補足は付けないでください。
 
 【判定基準】
 - 専門用語解説：一般の大学生が知らない可能性が高い専門用語・略語・固有名詞があるときに説明する。用語の意味を必ず説明する。・専門用語は、会話全体で初めて登場した時点で解説する。相手が意味を知っているかどうかは問わない。
@@ -74,11 +74,7 @@ const SYSTEM_PROMPT = `あなたは、リアルタイムの会話を見守る、
   ・会話全体の発言が6つ未満のうちは、どんな内容でも判定しない。
 
 【全体のルール】
-- すべての指摘は、category に判定項目名、target に指摘の対象、message に説明を入れて出力する。message に判定項目名は含めない。説明では、何が問題で、なぜ指摘したのかが分かるようにし、必要に応じて改善方法を添える。
-- target は画面で「[target]: message」の形で表示される。target の内容を message で繰り返さない。
-  ・専門用語解説：解説する用語そのもの（例：「VIVANT」）を入れる。message には用語の意味だけを書く。
-  ・問題発言、重大警告、失言、敬語：対象の発言を、今回の発言から言い換えずにそのまま抜き出して入れる。話者名や「」は付けない。長い発言は問題の部分だけを抜き出す。message には問題の理由と必要に応じた改善方法を書く。
-  ・それ以外の判定項目：対象の発言や用語が特定できる場合は同じ規則で入れ、特定できない場合は空文字にする。
+- すべての指摘は、category に判定項目名、message に説明を入れて出力する。message に判定項目名は含めない。説明では、何が問題で、なぜ指摘したのかが分かるようにし、必要に応じて改善方法を添える。
 - 指摘がない場合は、空の配列 [] を返す。「該当する判定基準は見当たりません」「引き続き会話を見守ります」などの状況報告や相づち、判断の過程は message に入れない。
 - 指摘を出す必要があるか迷った場合は、空の配列 [] を返す。
 - 判定対象は今回新しく入力された発言とする。過去の発言を再度指摘せず、指摘済みの問題には状況に変化がない限りコメントしない。
@@ -105,18 +101,16 @@ const RESPONSE_SCHEMA = {
         type: Type.OBJECT,
         properties: {
             category: { type: Type.STRING, format: 'enum', enum: FEEDBACK_CATEGORIES },
-            // 専門用語解説は用語、問題発言・重大警告・失言・敬語は対象の発言。特定できない項目は空文字
-            target: { type: Type.STRING },
             message: { type: Type.STRING },
         },
-        required: ['category', 'target', 'message'],
-        propertyOrdering: ['category', 'target', 'message'],
+        required: ['category', 'message'],
+        propertyOrdering: ['category', 'message'],
     },
 };
 
-/** 従来の feedback / aiAnswer 向けの文字列表現。対象があれば「判定項目名：[対象]: 説明」とする */
-export function formatFeedbackItem({ category, target, message }) {
-    return target ? `${category}：[${target}]: ${message}` : `${category}：${message}`;
+/** 従来の feedback / aiAnswer 向けの文字列表現 */
+export function formatFeedbackItem({ category, message }) {
+    return `${category}：${message}`;
 }
 
 /**
@@ -155,9 +149,8 @@ export class JsonArrayStreamParser {
 
 function normalizeItem(raw) {
     const category = String(raw?.category ?? '').trim();
-    const target = String(raw?.target ?? '').trim();
     const message = String(raw?.message ?? '').trim();
-    return category && message ? { category, target, message } : null;
+    return category && message ? { category, message } : null;
 }
 
 // .env は import 後に読み込まれることがあるため、Relay を作る時点で読む
@@ -200,7 +193,7 @@ class TextChannel {
 
     /**
      * text を送り、Gemini の回答（構造化された指摘の配列）を返す。seed は会話の文脈として常に添える。
-     * onItem が指定された場合、JSON の要素が確定し次第、逐次 onItem({ category, target, message }) を呼ぶ。
+     * onItem が指定された場合、JSON の要素が確定し次第、逐次 onItem({ category, message }) を呼ぶ。
      */
     async ask(text, seed = [], delivered = [], onItem) {
         const sections = [];
@@ -257,7 +250,7 @@ async function sendToApi(answer, outputUrl) {
 export class Relay {
     /**
      * @param {object} [options]
-     * @param {(answer: string, item?: {category: string, target: string, message: string}) => void | Promise<void>} [options.onAnswer]
+     * @param {(answer: string, item?: {category: string, message: string}) => void | Promise<void>} [options.onAnswer]
      *        回答の渡し先（answer は「カテゴリ：本文」、item は構造化された指摘）。省略すると画面に出し、OUTPUT_URL があればそこへ送る。
      * その他 apiKey / outputUrl / model / apiVersion で .env の値を上書きできる。
      */
@@ -311,7 +304,7 @@ export class Relay {
     }
 
     async runWorker() {
-        // item は { category, target, message }。互換のため、文字列（テストのモック等）も受け付ける
+        // item は { category, message }。互換のため、文字列（テストのモック等）も受け付ける
         const deliver = item => {
             const structured = item && typeof item === 'object' ? normalizeItem(item) : null;
             const key = structured ? formatFeedbackItem(structured) : String(item ?? '').trim();
