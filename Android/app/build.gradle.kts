@@ -34,6 +34,7 @@ android {
     }
     sourceSets.named("main") {
         kotlin.directories += rootProject.file("watch-data/src/main/java").absolutePath
+        kotlin.directories += rootProject.file("shared-ui/src/main/java").absolutePath
     }
 
     buildFeatures {
@@ -43,6 +44,7 @@ android {
 
 dependencies {
     implementation(libs.play.services.wearable)
+    implementation(libs.androidx.wear.remote.interactions)
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.compose.material3)

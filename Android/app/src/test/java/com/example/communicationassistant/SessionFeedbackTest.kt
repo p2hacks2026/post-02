@@ -24,7 +24,7 @@ class SessionFeedbackTest {
 
     @Test
     fun retainsEarlierFeedbackInArrivalOrderThroughTheFinalResponse() {
-        val state = SessionUiState(server = "http://localhost")
+        val state = SessionUiState()
             .withResult(response.copy(aiAnswer = "最初の回答"))
             .withResult(response.copy(aiAnswer = "次の回答", feedback = listOf("補足", "最初の回答")))
             .withResult(response.copy(status = "complete", feedback = emptyList()))
@@ -40,12 +40,12 @@ class SessionFeedbackTest {
     @Test
     fun keepsWarningAfterItClearsWithoutAddingEveryPercentageUpdate() {
         val warning = BalanceWarning(speaker = 1, share = 0.74)
-        val state = SessionUiState(server = "http://localhost")
-            .withResult(response.copy(warning = warning))
-            .withResult(response.copy(warning = warning.copy(share = 0.80)))
+        val state = SessionUiState()
+            .withResult(response.copy(warning = warning, feedback = emptyList()))
+            .withResult(response.copy(warning = warning.copy(share = 0.80), feedback = listOf("補足")))
             .withResult(response)
 
-        assertEquals(listOf(warning.message()), state.feedback)
+        assertEquals(listOf(warning.message(), "補足"), state.feedback)
         assertEquals(null, state.result?.warning)
     }
 }
