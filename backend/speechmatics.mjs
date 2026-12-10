@@ -119,7 +119,7 @@ export function openSpeechmatics(apiKey, callbacks, Socket = WebSocket, { enroll
     if (!enroll && !identifiers) {
         config.speaker_diarization_config = {
             ...config.speaker_diarization_config,
-            speaker_sensitivity: 0.8, //話者分離の感度。0.0-1.0で設定。大きいほど話者分離しやすい
+            speaker_sensitivity: 0.9, //話者分離の感度。0.0-1.0で設定。大きいほど話者分離しやすい
         };
     }
         if (enroll || identifiers) config.model = 'enhanced';
