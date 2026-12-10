@@ -179,6 +179,8 @@ export function openSpeechmatics(apiKey, callbacks, Socket = WebSocket, { enroll
                     break;
                 case 'Warning':
                     if (identifiers && result.type === 'speaker_id') {
+                        // 照合できないと本人にも S1 などのラベルが付くため、本人を特定できない扱いに切り替えさせる
+                        callbacks.selfUnidentified?.();
                         callbacks.warning?.('登録した声を照合できませんでした。自分の声を再登録してください。');
                     }
                     break;

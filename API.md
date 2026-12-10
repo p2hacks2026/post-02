@@ -140,11 +140,12 @@ PCM 音声チャンクを 1 個送る。`sequence` は 0 から始まる連番�
   "voiceProfile": ["identifier1"],
   "aiAnswer": "Gemini の回答（直近の1件）",
   "feedback": [
-    "失言：学力や知識を基準にして相手を「奴」と呼ぶ発言は、侮辱的と受け取られる可能性があります。"
+    "失言：勉強できない奴:\n学力や知識を基準にして相手を「奴」と呼ぶ発言は、侮辱的と受け取られる可能性があります。"
   ],
   "feedbackItems": [
     {
       "category": "失言",
+      "target": "勉強できない奴",
       "message": "学力や知識を基準にして相手を「奴」と呼ぶ発言は、侮辱的と受け取られる可能性があります。"
     }
   ],
@@ -170,10 +171,11 @@ PCM 音声チャンクを 1 個送る。`sequence` は 0 から始まる連番�
 | `partialIsSelf` | boolean \| undefined | 途中の話者が本人（Self）か |
 | `voiceProfile` | string[] \| undefined | 登録された話者識別子（`complete` 時のみ） |
 | `aiAnswer` | string | Gemini の回答（直近の1件。「なし」の場合は空文字） |
-| `feedback` | string[] | Gemini による会話フィードバックの履歴（`「category：message」` 形式の文字列）。検出された順に保持し、重複は排除される |
+| `feedback` | string[] | Gemini による会話フィードバックの履歴（`「category：target:」` の後に改行して `message` を続けた文字列。target がない場合は `「category：message」`）。検出された順に保持し、重複は排除される |
 | `feedbackItems` | object[] | `feedback` と同じ内容を構造化したもの。指摘がない場合は空配列 |
-| `feedbackItems[].category` | string | 判定項目名。`専門用語解説` / `専門的すぎ` / `問題発言` / `重大警告` / `失言` / `敬語` / `注意されたことの振り返り` / `矛盾` / `口論の兆し` のいずれか |
-| `feedbackItems[].message` | string | 指摘の説明（判定項目名は含まない） |
+| `feedbackItems[].category` | string | 判定項目名。`用語解説`（相手の発言中の語・話題の解説） / `回答候補`（相手からの質問への答えの候補） / `失言`（本人の発言） / `敬語`（本人の発言） のいずれか |
+| `feedbackItems[].target` | string | 指摘の対象。用語解説は語や話題、回答候補は候補、失言・敬語は該当発言の抜粋。旧サーバーの応答では省略される |
+| `feedbackItems[].message` | string | 指摘の説明（判定項目名と target は含まない） |
 | `speakers` | object[] | 話者別の統計（発話時間降順） |
 | `speakers[].speaker` | number | 話者番号。**0 = 本人（Self）**、1〜 = 他者 |
 | `speakers[].seconds` | number | 発話秒数 |
@@ -216,4 +218,4 @@ recording ──(POST /finish)──> processing ──> complete
 - アイドル状態のセッションは 5 分で破棄される。
 - 録音は最大 5 分。声の登録は 5〜30 秒。
 - 音声データは永続保存されない（Speechmatics へストリーム送信されるか、OpenAI 経路でメモリ上に一時保持されるのみ）。
-- `aiAnswer`（Gemini 機能）はサーバが `AI_API_KEY` を保持している場合のみ有効。プロンプトの判定基準に該当する発言がある場合のみコメントを返し、該当しなければ空文字を返す。検出したフィードバックはすべて `feedback` 配列と `feedbackItems` 配列に蓄積される（Gemini の出力は Structured Outputs で `category` / `message` の JSON として受け取る）。
+- `aiAnswer`（Gemini 機能）はサーバが `AI_API_KEY` を保持している場合のみ有効。プロンプトの判定基準に該当する発言がある場合のみコメントを返し、該当しなければ空文字を返す。検出したフィードバックはすべて `feedback` 配列と `feedbackItems` 配列に蓄積される（Gemini の出力は Structured Outputs で `category` / `target` / `message` の JSON として受け取る）。本人か相手かは Speechmatics の話者ラベルで決める（`Self` = 本人、`S1` 以降 = 相手、`UU` = 不明）。Gemini は指摘のもとになった発言の番号を返し、サーバはその発言の話者が判定項目の対象（用語解説・回答候補は相手、失言・敬語は本人）と一致する指摘だけを返す。不明の発言は判定しない。声が未登録の場合、または声の照合に失敗した場合は本人を特定できないため、全員の発言を本人・相手の両方として判定する。
