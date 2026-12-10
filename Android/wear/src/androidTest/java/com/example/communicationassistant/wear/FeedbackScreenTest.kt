@@ -10,7 +10,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -24,10 +28,8 @@ import com.example.communicationassistant.watchdata.WatchFeedback
 import com.example.communicationassistant.watchdata.WatchCommand
 import com.example.communicationassistant.watchdata.WatchFeedbackUpdate
 import com.example.communicationassistant.watchdata.WatchSpeaker
-import com.google.android.gms.tasks.Tasks
-import com.google.android.gms.wearable.Wearable
+import com.google.android.gms.wearable.DataMap
 import java.io.File
-import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -132,35 +134,39 @@ class FeedbackScreenTest {
             awaitText("接続を確認中")
 
             compose.runOnIdle { reachable.value = true }
-            capture("before", "会話前", "会話開始")
-            compose.onNodeWithText("会話開始").performClick()
+            capture("before", "会話開始")
+            compose.onNodeWithContentDescription("会話開始").performClick()
             awaitText("開始を確認中")
-            compose.onNodeWithText("会話開始").assertDoesNotExist()
+            compose.onNodeWithContentDescription("会話開始").assertDoesNotExist()
 
             compose.runOnIdle {
                 feedback.value = WatchFeedback(recording = true, busy = true, recordingId = "demo")
                 pending.value = null
             }
-            capture("waiting", "会話中", "発話の集計待ち", "会話終了")
+            capture("waiting", "会話中", "会話終了")
+            assertProgress("発話の集計待ち")
 
             val speakers = listOf(WatchSpeaker("自分", 0.35, true), WatchSpeaker("話者1", 0.65, false))
             compose.runOnIdle { feedback.value = WatchFeedback(speakers = speakers, recording = true, busy = true, recordingId = "demo") }
-            capture("ratio", "会話中", "35%", "自分の発話割合")
+            capture("ratio", "会話中")
+            assertProgress("自分の発話割合 35%")
 
             val warning = "話者1が72%を占めています。"
             val unbalanced = listOf(WatchSpeaker("自分", 0.28, true), WatchSpeaker("話者1", 0.72, false))
             compose.runOnIdle {
                 feedback.value = WatchFeedback(speakers = unbalanced, warning = warning, recording = true, busy = true, recordingId = "demo")
             }
-            capture("warning", "会話中", "28%", "発話の偏り", warning)
+            capture("warning", "会話中", "発話の偏り", warning)
+            assertProgress("自分の発話割合 28%")
 
             compose.runOnIdle { reachable.value = false }
             awaitText("スマホ未接続")
-            compose.onNodeWithText("28%").assertDoesNotExist()
+            compose.onNodeWithContentDescription("会話終了").assertDoesNotExist()
 
             compose.runOnIdle { reachable.value = true }
-            awaitText("会話中", "28%")
-            compose.onNodeWithText("会話終了").performClick()
+            awaitText("会話中")
+            assertProgress("自分の発話割合 28%")
+            compose.onNodeWithContentDescription("会話終了").performClick()
             awaitText("終了を確認中")
             compose.runOnIdle {
                 feedback.value = WatchFeedback(busy = true)
@@ -168,30 +174,35 @@ class FeedbackScreenTest {
             }
             awaitText("スマホで処理中")
             compose.runOnIdle { feedback.value = WatchFeedback() }
-            awaitText("会話前", "会話開始")
+            awaitText("会話開始")
             compose.onNodeWithText("発話の偏り").assertDoesNotExist()
         }
     }
 
     @Test
     fun preservesRecordingStateInDataLayerPayload() {
-        val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val client = Wearable.getDataClient(context)
         val active = WatchFeedback(
             speakers = listOf(WatchSpeaker("自分", 0.35, true)),
             recording = true,
             busy = true,
             recordingId = "demo",
+            recordingStartedAtMillis = 1_765_000_000_000L,
+            warning = "例 · 発言",
+            discriminationWarning = true,
         )
-        val item = Tasks.await(client.putDataItem(active.toRequest(System.currentTimeMillis())), 15, TimeUnit.SECONDS)
-        try {
-            assertEquals(active, WatchFeedbackUpdate.from(item).feedback)
-            val stopped = WatchFeedback()
-            val next = Tasks.await(client.putDataItem(stopped.toRequest(System.currentTimeMillis())), 15, TimeUnit.SECONDS)
-            assertEquals(stopped, WatchFeedbackUpdate.from(next).feedback)
-        } finally {
-            Tasks.await(client.deleteDataItems(item.uri), 15, TimeUnit.SECONDS)
-        }
+        val updatedAt = 1_765_000_001_000L
+        val activeRequest = active.toRequest(updatedAt)
+        val activeUpdate = WatchFeedbackUpdate.fromDataMap(
+            DataMap.fromByteArray(checkNotNull(activeRequest.data)),
+        )
+        assertEquals(WatchFeedbackUpdate(active, updatedAt), activeUpdate)
+
+        val stopped = WatchFeedback()
+        val stoppedRequest = stopped.toRequest(updatedAt + 1)
+        val stoppedUpdate = WatchFeedbackUpdate.fromDataMap(
+            DataMap.fromByteArray(checkNotNull(stoppedRequest.data)),
+        )
+        assertEquals(WatchFeedbackUpdate(stopped, updatedAt + 1), stoppedUpdate)
     }
 
     private fun capture(name: String, vararg expected: String) {
@@ -202,9 +213,13 @@ class FeedbackScreenTest {
         destination.outputStream().use { assertTrue(screenshot.compress(Bitmap.CompressFormat.PNG, 100, it)) }
     }
 
+    private fun assertProgress(expected: String) {
+        compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, expected)).assertExists()
+    }
+
     private fun awaitText(vararg expected: String) {
         for (text in expected) {
-            compose.waitUntilAtLeastOneExists(hasText(text), timeoutMillis = 15_000)
+            compose.waitUntilAtLeastOneExists(hasText(text) or hasContentDescription(text), timeoutMillis = 15_000)
         }
     }
 }

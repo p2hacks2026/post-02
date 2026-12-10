@@ -11,9 +11,9 @@
     <string name="checking_phone">接続を確認中</string>
     <string name="phone_disconnected">スマホ未接続</string>
     <string name="phone_disconnected_hint">スマホと接続して\nアプリを開いてください</string>
-    <string name="before_conversation">会話前</string>
-    <string name="before_conversation_hint">スマホアプリを開いて\n時計で操作してください</string>
+    <string name="discrimination_warning">差別発言</string>
     <string name="conversation_in_progress">会話中</string>
+    <string name="before_conversation">会話前</string>
     <string name="start_conversation">会話開始</string>
     <string name="end_conversation">会話終了</string>
     <string name="confirming_start">開始を確認中</string>
