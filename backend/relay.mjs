@@ -4,7 +4,7 @@ import { GoogleGenAI, Type } from '@google/genai';
 
 // ========== 設定 ==========
 const REQUEST_TIMEOUT_MS = 30_000;   // generateContent の応答を待つ最長時間
-const SEED_LINES = 100;              // 会話の文脈として添える直近の発言数
+const SEED_LINES = 10;              // 会話の文脈として添える直近の発言数
 const POST_TIMEOUT_MS = 10_000;
 const RETRY_DELAY_MS = 1_000;        // 再試行まで1秒待つ
 const MAX_RETRY_DELAY_MS = 30_000;
@@ -48,7 +48,7 @@ const SYSTEM_PROMPT = `あなたは、リアルタイムの会話を見守る、
 
 【判定基準】
 - 専門用語解説：一般の大学生が知らない可能性が高い専門用語・略語・固有名詞があるときに説明する。用語の意味を必ず説明する。
-  ・「（ここまでの会話）」にすでに出ている用語は、解説済みとみなして解説しない。「（ここから新しい発言）」の中で初めて出てきた用語だけを解説する。
+  ・「（ここまでの会話）」にすでに出ている用語は、解説済みとみなして解説しない。「（今回の発言）」の中で初めて出てきた用語だけを解説する。
 - 専門的すぎ：専門用語や難しい説明が続き、他の話者の返答が短い相づちに偏っているときに通知する。聞き手が話についていけていない可能性として伝え、退屈していると断定しない。
   ・短い返答でも、直前の専門的でない発言への同意や反応（「それなー」「わかる」等）は、ついていけていない証拠として扱わない。
   ・専門用語を使った説明の発言が、同じ話者から4回以上出たときに初めて対象とする。2回目までは対象にしない。「〜を調べてたんだよね」のような話題の前置きは、説明として数えない。
@@ -194,10 +194,12 @@ class TextChannel {
      * text を送り、Gemini の回答（構造化された指摘の配列）を返す。seed は会話の文脈として常に添える。
      * onItem が指定された場合、JSON の要素が確定し次第、逐次 onItem({ category, message }) を呼ぶ。
      */
-    async ask(text, seed = [], onItem) {
-        const prompt = seed.length
-            ? `（ここまでの会話）\n${seed.join('\n')}\n（ここから新しい発言）\n${text}`
-            : text;
+    async ask(text, seed = [], delivered = [], onItem) {
+        const sections = [];
+        if (seed.length) sections.push(`（ここまでの会話）\n${seed.join('\n')}`);
+        if (delivered.length) sections.push(`（すでに通知済みの指摘 ※同じ問題・同じ流れへの再指摘はしないこと）\n${delivered.join('\n')}`);
+        sections.push(`（今回の発言）\n${text}`);
+        const prompt = sections.join('\n\n');
         const stream = await this.ai.models.generateContentStream({
             model: this.config.model,
             contents: [{ role: 'user', parts: [{ text: prompt }] }],
@@ -329,7 +331,7 @@ export class Relay {
                 while (attempt < MAX_SEND_ATTEMPTS && !this.stopRequested) {
                     attempt++;
                     try {
-                        answer = await this.live.ask(lines.join('\n'), this.history.slice(-SEED_LINES), item => {
+                        answer = await this.live.ask(lines.join('\n'), this.history.slice(-SEED_LINES), [...this.deliveredItems], item => {
                             delivered = true;
                             deliver(item);
                         });
