@@ -192,7 +192,7 @@ private fun ConversationCard(
 private fun HistoryDetailScreen(
     title: String,
     result: SessionResult,
-    feedback: List<String>,
+    feedback: List<FeedbackItem>,
     onBack: () -> Unit,
 ) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -524,7 +524,7 @@ private fun TranscriptPanel(result: SessionResult?, live: Boolean = true) {
 internal fun speakerName(id: Int) = if (id == 0) "自分" else "話者$id"
 
 @Composable
-private fun ConversationFeedback(feedback: List<String>, waiting: Boolean) {
+private fun ConversationFeedback(feedback: List<FeedbackItem>, waiting: Boolean) {
     Column {
         Text(
             if (waiting) "通知" else "通知一覧（全${feedback.size}件）",
@@ -542,21 +542,22 @@ private fun ConversationFeedback(feedback: List<String>, waiting: Boolean) {
 }
 
 @Composable
-private fun FeedbackCard(message: String) {
-    val category = feedbackCategory(message)
-    val background = when (category) {
-        FeedbackCategory.Discrimination -> AppPalette.AlertYellow
-        FeedbackCategory.Glossary -> AppPalette.Navy
+private fun FeedbackCard(item: FeedbackItem) {
+    val category = item.category
+    val alert = category?.isAlert == true
+    val background = when (category?.tone) {
+        FeedbackTone.Alert -> AppPalette.AlertYellow
+        FeedbackTone.Info -> AppPalette.Navy
         else -> AppPalette.Cream
     }
-    val foreground = when (category) {
-        FeedbackCategory.Discrimination -> Color.Black
-        FeedbackCategory.Glossary -> AppPalette.Cream
+    val foreground = when (category?.tone) {
+        FeedbackTone.Alert -> Color.Black
+        FeedbackTone.Info -> AppPalette.Cream
         else -> AppPalette.Navy
     }
-    val outline = when (category) {
-        FeedbackCategory.Discrimination -> BorderStroke(3.dp, Color.Black)
-        FeedbackCategory.Glossary -> null
+    val outline = when (category?.tone) {
+        FeedbackTone.Alert -> BorderStroke(3.dp, Color.Black)
+        FeedbackTone.Info -> null
         else -> BorderStroke(1.dp, AppPalette.Wine)
     }
     Surface(
@@ -577,12 +578,12 @@ private fun FeedbackCard(message: String) {
                 fontFamily = LabelFont,
             )
             Text(
-                category?.body(message) ?: message,
+                item.message,
                 Modifier.align(Alignment.CenterStart).padding(top = 16.dp),
-                fontFamily = if (category == FeedbackCategory.Discrimination) FontFamily.Serif else DisplayFont,
+                fontFamily = if (alert) FontFamily.Serif else DisplayFont,
                 fontSize = 19.sp,
                 lineHeight = 24.sp,
-                fontWeight = if (category == FeedbackCategory.Discrimination) FontWeight.ExtraBold else FontWeight.Normal,
+                fontWeight = if (alert) FontWeight.ExtraBold else FontWeight.Normal,
             )
         }
     }
@@ -606,22 +607,6 @@ private fun percent(value: Double) = "${(value * 100).roundToInt()}%"
 
 private const val DefaultFeedbackLabel = "警告"
 private const val BalanceWarningPrefix = "発話の偏り  ·  "
-
-private fun labeled(vararg names: String) = names.flatMap { listOf("$it：", "$it:") }
-
-internal enum class FeedbackCategory(val label: String, val prefixes: List<String>) {
-    Discrimination("差別", labeled("差別", "差別発言", "問題発言", "重大警告")),
-    Balance("警告・発話の偏り", listOf(BalanceWarningPrefix)),
-    Glossary("用語解説", labeled("用語解説", "専門用語解説"));
-
-    fun body(message: String): String {
-        val prefix = prefixes.firstOrNull(message::startsWith) ?: return message
-        return message.removePrefix(prefix).trim().ifEmpty { message }
-    }
-}
-
-internal fun feedbackCategory(message: String) =
-    FeedbackCategory.entries.firstOrNull { category -> category.prefixes.any(message::startsWith) }
 
 internal fun BalanceWarning.message() = BalanceWarningPrefix + detail()
 

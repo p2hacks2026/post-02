@@ -29,6 +29,8 @@ internal data class SessionResult(
     val partialTranscript: String? = null,
     val partialIsSelf: Boolean = false,
     val aiAnswer: String? = null,
+    /** `feedbackItems`。旧サーバーなど項目が無い応答では null。 */
+    val feedbackItems: List<FeedbackItem>? = null,
 )
 
 internal class HttpStatusException(val code: Int, message: String) : IllegalStateException(message)
@@ -84,7 +86,7 @@ internal class SessionClient(private val baseUrl: String = DEPLOYED_SERVER_URL) 
     private fun JSONObject.optionalText(key: String): String? =
         (opt(key) as? String)?.trim()?.takeIf(String::isNotEmpty)
 
-    private fun parseResult(json: JSONObject): SessionResult {
+    internal fun parseResult(json: JSONObject): SessionResult {
         val speakers = json.getJSONArray("speakers")
         return SessionResult(
             id = json.getString("id"),
@@ -117,6 +119,13 @@ internal class SessionClient(private val baseUrl: String = DEPLOYED_SERVER_URL) 
             partialTranscript = json.optionalText("partialTranscript"),
             partialIsSelf = json.optBoolean("partialIsSelf"),
             aiAnswer = json.optionalText("aiAnswer"),
+            feedbackItems = json.optJSONArray("feedbackItems")?.let { entries ->
+                (0 until entries.length()).mapNotNull { index ->
+                    val entry = entries.optJSONObject(index) ?: return@mapNotNull null
+                    val message = entry.optionalText("message") ?: return@mapNotNull null
+                    FeedbackItem(entry.optionalText("category")?.let(::feedbackCategory), message)
+                }
+            },
         )
     }
 }

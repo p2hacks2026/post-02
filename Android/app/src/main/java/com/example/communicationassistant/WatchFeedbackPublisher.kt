@@ -25,10 +25,10 @@ internal class WatchFeedbackPublisher(context: Context) {
     private var launchRequested = false
 
     fun publish(recording: Boolean, busy: Boolean, result: SessionResult?, recordingStartedAtMillis: Long?) {
-        val discrimination = result?.feedback?.lastOrNull { feedbackCategory(it) == FeedbackCategory.Discrimination }
+        val discrimination = result?.feedbackEntries()?.lastOrNull { it.category?.isAlert == true }
         val feedback = WatchFeedback(
             speakers = result?.speakers.orEmpty().map { WatchSpeaker(speakerName(it.id), it.share, isSelf = it.id == 0) },
-            warning = discrimination?.let(FeedbackCategory.Discrimination::body) ?: result?.warning?.detail(),
+            warning = discrimination?.message ?: result?.warning?.detail(),
             discriminationWarning = discrimination != null,
             recordingStartedAtMillis = recordingStartedAtMillis,
             recording = recording,
