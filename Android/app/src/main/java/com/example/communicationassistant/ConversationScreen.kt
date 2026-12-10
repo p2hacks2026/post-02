@@ -941,7 +941,7 @@ private fun FeedbackCard(item: FeedbackItem) {
                 lineHeight = 16.sp,
                 fontFamily = LabelFont,
             )
-            // #112: 用語解説は「用語：説明」、問題発言・重大警告・失言・敬語は「「発言」：説明」の形で示す。
+            // #112: 用語解説・回答候補は「対象：説明」、失言・敬語は「「発言」：説明」の形で示す。
             val target = item.targetLabel
             Text(
                 buildAnnotatedString {

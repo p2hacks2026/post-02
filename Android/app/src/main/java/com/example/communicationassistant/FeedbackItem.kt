@@ -17,15 +17,14 @@ internal enum class FeedbackCategory(
     val group: NotificationGroup,
     val serverName: String? = label,
 ) {
-    Glossary("専門用語解説", FeedbackTone.Info, NotificationGroup.Glossary),
-    TooTechnical("専門的すぎ", FeedbackTone.Info, NotificationGroup.Warning),
-    Problematic("問題発言", FeedbackTone.Alert, NotificationGroup.Inappropriate),
-    Serious("重大警告", FeedbackTone.Alert, NotificationGroup.Inappropriate),
-    Slip("失言", FeedbackTone.Caution, NotificationGroup.Inappropriate),
+    Glossary("用語解説", FeedbackTone.Info, NotificationGroup.Glossary),
+
+    /** 相手からの質問への答えの候補。用語解説と同じく相手の話を理解する助けなので同じ通知グループに入れる。 */
+    AnswerHint("回答候補", FeedbackTone.Info, NotificationGroup.Glossary),
+
+    /** 差別・人格攻撃なども含むため、強い警告として扱う。 */
+    Slip("失言", FeedbackTone.Alert, NotificationGroup.Inappropriate),
     Honorific("敬語", FeedbackTone.Caution, NotificationGroup.Inappropriate),
-    Reflection("注意されたことの振り返り", FeedbackTone.Caution, NotificationGroup.Warning),
-    Contradiction("矛盾", FeedbackTone.Caution, NotificationGroup.Warning),
-    Quarrel("口論の兆し", FeedbackTone.Caution, NotificationGroup.Warning),
 
     /** アプリ側で生成する警告。バックエンドの category ではない。 */
     Balance("警告・発話の偏り", FeedbackTone.Caution, NotificationGroup.Warning, serverName = null),
@@ -33,13 +32,13 @@ internal enum class FeedbackCategory(
 
     val isAlert get() = tone == FeedbackTone.Alert
 
-    /** 対象（target）が発言の引用か。用語解説は用語そのもののため引用符を付けない。 */
+    /** 対象（target）が本人の発言の抜粋か。用語解説・回答候補は語や候補そのもののため引用符を付けない。 */
     val quotesTarget get() = group == NotificationGroup.Inappropriate
 }
 
 /**
  * `category` が未知の場合は null（見出しは汎用の「警告」）。
- * `target` は専門用語解説なら用語、問題発言・重大警告・失言・敬語なら対象の発言（#113）。
+ * `target` は用語解説なら語や話題、回答候補なら候補、失言・敬語なら対象の発言の抜粋（#113）。
  */
 internal data class FeedbackItem(val category: FeedbackCategory?, val message: String, val target: String? = null) {
     val group get() = category?.group ?: NotificationGroup.Warning
@@ -57,18 +56,18 @@ internal fun feedbackCategory(name: String) =
 
 /**
  * `feedbackItems` を持たない旧サーバー向け。「判定項目名：説明」または
- * 「判定項目名：[対象]: 説明」形式の文字列を分解する。
+ * 「判定項目名：対象:」の後で改行して説明を続けた文字列（API.md）を分解する。
  */
 internal fun parseFeedbackText(text: String): FeedbackItem {
     val separator = text.indexOfFirst { it == '：' || it == ':' }
     val category = if (separator > 0) feedbackCategory(text.substring(0, separator)) else null
     val body = if (category != null) text.substring(separator + 1).trim() else ""
     if (category == null || body.isEmpty()) return FeedbackItem(null, text)
-    val targetEnd = body.indexOf("]:").takeIf { body.startsWith("[") && it > 1 }
-        ?: body.indexOf("]：").takeIf { body.startsWith("[") && it > 1 }
-    if (targetEnd != null) {
-        val message = body.substring(targetEnd + 2).trim()
-        if (message.isNotEmpty()) return FeedbackItem(category, message, body.substring(1, targetEnd).trim())
+    val firstLine = body.substringBefore('\n').trimEnd()
+    val message = body.substringAfter('\n', "").trim()
+    val target = firstLine.dropLast(1).trim()
+    if ((firstLine.endsWith(':') || firstLine.endsWith('：')) && target.isNotEmpty() && message.isNotEmpty()) {
+        return FeedbackItem(category, message, target)
     }
     return FeedbackItem(category, body)
 }
