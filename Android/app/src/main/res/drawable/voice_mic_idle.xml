@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Figma 音声登録のマイク（284:562、録音前）。 円を先に描き、その上にマイクを描く。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="88dp"
+    android:height="88dp"
+    android:viewportWidth="88"
+    android:viewportHeight="88">
+    <path
+        android:fillColor="#ECE9DD"
+        android:pathData="M0,44a44,44 0,1 0,88 0a44,44 0,1 0,-88 0Z" />
+    <path
+        android:strokeColor="#3B4B78"
+        android:strokeWidth="4"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M51.4285,42.1429C51.4285,44.0373 50.676,45.8541 49.3364,47.1936C47.9969,48.5332 46.1801,49.2857 44.2857,49.2857C42.3913,49.2857 40.5745,48.5332 39.2349,47.1936C37.8954,45.8541 37.1428,44.0373 37.1428,42.1429V32.1429C37.1428,30.2485 37.8954,28.4316 39.2349,27.0921C40.5745,25.7525 42.3913,25 44.2857,25C46.1801,25 47.9969,25.7525 49.3364,27.0921C50.676,28.4316 51.4285,30.2485 51.4285,32.1429V42.1429Z" />
+    <path
+        android:strokeColor="#3B4B78"
+        android:strokeWidth="4"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M58.5715,43.5714C58.5752,45.2609 58.2452,46.9345 57.6004,48.4961C56.9556,50.0577 56.0087,51.4765 54.8141,52.6712C53.6194,53.8658 52.2006,54.8127 50.639,55.4575C49.0774,56.1023 47.4038,56.4323 45.7143,56.4286H42.8572C41.1677,56.4323 39.4941,56.1023 37.9325,55.4575C36.3709,54.8127 34.952,53.8658 33.7574,52.6712C32.5628,51.4765 31.6158,50.0577 30.9711,48.4961C30.3263,46.9345 29.9963,45.2609 30,43.5714V43.5714" />
+    <path
+        android:strokeColor="#3B4B78"
+        android:strokeWidth="4"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M44.2856,56.4286V62.1429" />
+</vector>

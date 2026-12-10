@@ -25,6 +25,11 @@ import kotlinx.coroutines.withContext
 import kotlin.math.roundToLong
 import org.json.JSONException
 
+private const val KEY_NOTIFICATIONS = "notifications"
+private const val KEY_INAPPROPRIATE = "notify_inappropriate"
+private const val KEY_GLOSSARY = "notify_glossary"
+private const val KEY_WARNING = "notify_warning"
+
 internal const val REALTIME_PENDING_CHUNKS = 120
 internal const val BATCH_PENDING_CHUNKS = 30
 private const val MAX_SEND_RETRIES = 2
@@ -45,7 +50,11 @@ internal data class SessionUiState(
     val enrolling: Boolean = false,
     val recordingStartedAtMillis: Long? = null,
     val history: List<ConversationLog> = emptyList(),
+    val notificationSettings: NotificationSettings = NotificationSettings(),
 ) {
+    /** 会話中に表示する通知。設定画面でオフにした種類は出さない（振り返りでは全件を表示）。 */
+    val liveFeedback get() = feedback.filter(notificationSettings::allows)
+
     fun withResult(next: SessionResult): SessionUiState {
         val previous = result?.takeIf { it.id == next.id }
         val retained = if (previous != null) feedback else emptyList()
@@ -72,9 +81,18 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
     private val notifications = FeedbackNotifications(application)
     private val watch = WatchFeedbackPublisher(application)
     private val voiceProfiles = application.getSharedPreferences("voice_profiles", Context.MODE_PRIVATE)
+    private val settings = application.getSharedPreferences("settings", Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mutableState = MutableStateFlow(
-        SessionUiState(voiceRegistered = voiceProfiles.contains(DEPLOYED_SERVER_URL)),
+        SessionUiState(
+            voiceRegistered = voiceProfiles.contains(DEPLOYED_SERVER_URL),
+            notificationSettings = NotificationSettings(
+                enabled = settings.getBoolean(KEY_NOTIFICATIONS, true),
+                inappropriate = settings.getBoolean(KEY_INAPPROPRIATE, true),
+                glossary = settings.getBoolean(KEY_GLOSSARY, true),
+                warning = settings.getBoolean(KEY_WARNING, true),
+            ),
+        ),
     )
     val state = mutableState.asStateFlow()
     private var stopping: AtomicBoolean? = null
@@ -89,18 +107,20 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
                     busy = snapshot.phase.busy,
                     result = snapshot.result.takeIf { recording },
                     recordingStartedAtMillis = snapshot.recordingStartedAtMillis.takeIf { recording },
+                    notificationSettings = snapshot.notificationSettings,
                 )
             }
         }
     }
 
-    fun deleteVoiceProfile() {
-        if (state.value.phase.busy) return
-        voiceProfiles.edit().remove(DEPLOYED_SERVER_URL).apply()
-        mutableState.update { it.copy(
-                voiceRegistered = false, enrolling = false, phase = Phase.Idle, result = null,
-                feedback = emptyList(), error = null,
-            ) }
+    fun updateNotificationSettings(next: NotificationSettings) {
+        settings.edit()
+            .putBoolean(KEY_NOTIFICATIONS, next.enabled)
+            .putBoolean(KEY_INAPPROPRIATE, next.inappropriate)
+            .putBoolean(KEY_GLOSSARY, next.glossary)
+            .putBoolean(KEY_WARNING, next.warning)
+            .apply()
+        mutableState.update { it.copy(notificationSettings = next) }
     }
 
     fun microphoneDenied() = mutableState.update {
@@ -203,7 +223,9 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
                 onResult = { result ->
                     mutableState.update { it.withResult(result) }
                     if (!enroll && !stop.get() && result.status != "failed") {
-                        val warning = result.warning
+                        val warning = result.warning?.takeIf {
+                            state.value.notificationSettings.allows(FeedbackItem(FeedbackCategory.Balance, it.detail()))
+                        }
                         if (warning == null) {
                             notifiedSpeaker = null
                         } else if (warning.speaker != notifiedSpeaker && notifications.post(warning.message())) {

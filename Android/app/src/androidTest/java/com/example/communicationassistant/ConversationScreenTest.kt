@@ -44,7 +44,7 @@ class ConversationScreenTest {
         )
         val session = mutableStateOf(SessionUiState(phase = Phase.Recording, result = result))
         compose.setContent {
-            ConversationScreen(session.value, start = {}, stop = {}, deleteVoiceProfile = {})
+            ConversationScreen(session.value, start = {}, stop = {})
         }
 
         compose.onNodeWithText("文字起こし").assertIsDisplayed()
@@ -85,7 +85,7 @@ class ConversationScreenTest {
         compose.setContent {
             ConversationScreen(
                 SessionUiState(phase = Phase.Recording, result = result),
-                start = {}, stop = {}, deleteVoiceProfile = {},
+                start = {}, stop = {},
             )
         }
 
@@ -121,7 +121,6 @@ class ConversationScreenTest {
                 state = session.value,
                 start = {},
                 stop = {},
-                deleteVoiceProfile = {},
             )
         }
 
@@ -172,7 +171,6 @@ class ConversationScreenTest {
                     stopRequests++
                     session.value = session.value.copy(phase = Phase.Finishing)
                 },
-                deleteVoiceProfile = {},
             )
         }
 
@@ -228,7 +226,6 @@ class ConversationScreenTest {
                     .withResult(result.copy(aiAnswer = null)),
                 start = {},
                 stop = {},
-                deleteVoiceProfile = {},
             )
         }
 

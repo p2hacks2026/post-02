@@ -54,7 +54,7 @@ class MainActivity : ComponentActivity() {
                     onDispose { window.clearFlags(FLAG_KEEP_SCREEN_ON) }
                 }
                 ConversationScreen(
-                    state, ::start, session::stop, session::deleteVoiceProfile,
+                    state, ::start, session::stop, session::updateNotificationSettings,
                 )
             }
         }
@@ -94,6 +94,8 @@ class MainActivity : ComponentActivity() {
             WatchCommand.Start -> when {
                 !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) -> WatchCommandReply.OpenPhone
                 state.phase.busy -> WatchCommandReply.Busy
+                // 声の登録は必須。未登録ならスマホ側で登録を促す。
+                !state.voiceRegistered -> WatchCommandReply.OpenPhone
                 ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED -> {
                     start(enroll = false)
                     WatchCommandReply.MicrophonePermission
