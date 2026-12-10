@@ -6,6 +6,25 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import androidx.core.app.NotificationCompat
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * アプリの画面（スマホの操作画面・グラス専用画面）のうち表示中のもの。
+ * 画面に同じ内容が出ている間は、Android の通知を送らない（#116）。
+ */
+internal object VisibleScreens {
+    private val screens = ConcurrentHashMap.newKeySet<Any>()
+
+    fun shown(screen: Any) {
+        screens.add(screen)
+    }
+
+    fun hidden(screen: Any) {
+        screens.remove(screen)
+    }
+
+    val any get() = screens.isNotEmpty()
+}
 
 internal class FeedbackNotifications(private val context: Context) {
     private val manager = context.getSystemService(NotificationManager::class.java)

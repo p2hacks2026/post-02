@@ -23,7 +23,8 @@ import com.example.communicationassistant.ui.theme.CommunicationAssistantTheme
 
 class MainActivity : ComponentActivity() {
     companion object {
-        internal var activeForWatch: MainActivity? = null
+        /** 時計・グラスからの操作を受け付ける、表示中の操作画面。 */
+        internal var active: MainActivity? = null
             private set
     }
 
@@ -88,6 +89,11 @@ class MainActivity : ComponentActivity() {
         return true
     }
 
+    /** グラス専用画面からの開始。マイクや通知の許可はスマホ側で求める。 */
+    internal fun startFromGlass(enroll: Boolean) {
+        if (!session.state.value.phase.busy) start(enroll)
+    }
+
     internal fun handleWatchCommand(command: WatchCommand, recordingId: String): WatchCommandReply {
         val state = session.state.value
         return when (command) {
@@ -117,12 +123,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        activeForWatch = this
+        active = this
+        VisibleScreens.shown(this)
         glassDisplay.start()
     }
 
     override fun onStop() {
-        if (activeForWatch === this) activeForWatch = null
+        if (active === this) active = null
+        VisibleScreens.hidden(this)
         glassDisplay.stop()
         // 外部ディスプレイの抜き差しによる再生成では録音を止めない。
         if (!isChangingConfigurations) session.stop()

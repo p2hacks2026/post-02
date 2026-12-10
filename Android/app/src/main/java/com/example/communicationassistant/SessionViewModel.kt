@@ -228,7 +228,10 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
                         }
                         if (warning == null) {
                             notifiedSpeaker = null
-                        } else if (warning.speaker != notifiedSpeaker && notifications.post(warning.message())) {
+                        } else if (warning.speaker != notifiedSpeaker &&
+                            // 画面に警告が出ている間は通知を送らず、表示済みとして扱う。
+                            (VisibleScreens.any || notifications.post(warning.message()))
+                        ) {
                             notifiedSpeaker = warning.speaker
                         }
                     }

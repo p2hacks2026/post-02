@@ -16,7 +16,7 @@ private val idleState = MutableStateFlow(SessionUiState())
 
 /**
  * XREAL などの外部ディスプレイ（有線 DeX の拡張表示）に出す、グラス専用の表示。
- * 操作はスマホ側の [MainActivity] で行い、ここは同じ会話状態を黒背景で表示するだけ。
+ * 同じ会話状態を黒背景で表示し、会話の開始・終了と声の登録はスマホの [MainActivity] を通して行う。
  */
 class GlassActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -30,7 +30,21 @@ class GlassActivity : ComponentActivity() {
         setContent {
             val session by SessionViewModel.current.collectAsState()
             val state by (session?.state ?: idleState).collectAsState()
-            GlassHudScreen(state)
+            GlassHudScreen(
+                state = state,
+                onStart = { enroll -> MainActivity.active?.startFromGlass(enroll) != null },
+                onStop = { session?.stop() },
+            )
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        VisibleScreens.shown(this)
+    }
+
+    override fun onStop() {
+        VisibleScreens.hidden(this)
+        super.onStop()
     }
 }
