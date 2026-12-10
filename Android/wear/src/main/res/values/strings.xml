@@ -5,11 +5,15 @@
     <string name="speech_share_value">%1$d%%</string>
     <string name="speaker_share_label">%1$sの発話割合</string>
     <string name="balance_warning">発話の偏り</string>
+    <string name="ambient_speech_share">発話割合 %1$d%%</string>
+    <string name="conversation_notifications">会話の状態</string>
+    <string name="warning_notifications">会話中の警告</string>
     <string name="checking_phone">接続を確認中</string>
     <string name="phone_disconnected">スマホ未接続</string>
     <string name="phone_disconnected_hint">スマホと接続して\nアプリを開いてください</string>
     <string name="discrimination_warning">差別発言</string>
     <string name="conversation_in_progress">会話中</string>
+    <string name="before_conversation">会話前</string>
     <string name="start_conversation">会話開始</string>
     <string name="end_conversation">会話終了</string>
     <string name="confirming_start">開始を確認中</string>
