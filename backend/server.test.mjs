@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import test from 'node:test';
 import { setTimeout as pause } from 'node:timers/promises';
 import { BYTES_PER_SECOND, summarize, wav } from './analysis.mjs';
-import { Relay } from './relay.mjs';
+import { JsonArrayStreamParser, Relay } from './relay.mjs';
 import { createBackend, getBackendMode } from './server.mjs';
 import { openSpeechmatics } from './speechmatics.mjs';
 
@@ -85,6 +85,69 @@ test('treats a non-success OUTPUT_URL response as a failed delivery', async t =>
 
     assert.match(errorLogs[0], /HTTP 503/);
     assert.equal(successLogs.some(message => message.includes('[送信] → 503')), false);
+});
+
+test('parses streamed JSON array chunks into items as soon as each object closes', () => {
+    const parser = new JsonArrayStreamParser();
+    const json = JSON.stringify([
+        { category: '失言', message: '括弧 } や "引用" を含む\\文' },
+        { category: '矛盾', message: '二件目' },
+    ]);
+    const items = [];
+    for (let i = 0; i < json.length; i += 3) items.push(...parser.feed(json.slice(i, i + 3)));
+    assert.deepEqual(items, [
+        { category: '失言', message: '括弧 } や "引用" を含む\\文' },
+        { category: '矛盾', message: '二件目' },
+    ]);
+    assert.deepEqual(new JsonArrayStreamParser().feed('[]'), []);
+});
+
+test('passes structured Gemini items to onAnswer and removes duplicates', async t => {
+    const answers = [];
+    t.mock.method(console, 'log', () => {});
+    const item = { category: '失言', message: '相手を見下す発言です。' };
+    const liveChannel = {
+        async connect() {},
+        async ask(text, seed, onItem) {
+            onItem(item);
+            onItem({ ...item });
+            return [item];
+        },
+        close() {},
+    };
+    const relay = new Relay({
+        apiKey: 'test-key',
+        liveChannel,
+        onAnswer: (answer, structured) => answers.push([answer, structured]),
+    });
+
+    await relay.start();
+    relay.onLine('S1', 'こんにちは');
+    for (let attempt = 0; answers.length === 0 && attempt < 150; attempt++) await pause(10);
+    await relay.stop();
+    assert.deepEqual(answers, [['失言：相手を見下す発言です。', item]]);
+});
+
+test('returns feedbackItems alongside feedback and aiAnswer', async t => {
+    let onAnswer;
+    const request = await startServer(t, {
+        relayEnabled: true,
+        geminiApiKey: 'test-key',
+        relayFactory: options => {
+            onAnswer = options.onAnswer;
+            return { async start() {}, async stop() {}, onLine() {} };
+        },
+        streamAudio: () => ({ send() {}, close() {}, finish() {} }),
+    });
+    const { data: session } = await request('POST', '/sessions?mode=microphone');
+    assert.deepEqual(session.feedbackItems, []);
+
+    const item = { category: '矛盾', message: '以前の発言と食い違っています。' };
+    onAnswer('矛盾：以前の発言と食い違っています。', item);
+    const { data } = await request('GET', `/sessions/${session.id}`);
+    assert.deepEqual(data.feedbackItems, [item]);
+    assert.deepEqual(data.feedback, ['矛盾：以前の発言と食い違っています。']);
+    assert.equal(data.aiAnswer, '矛盾：以前の発言と食い違っています。');
 });
 
 test('describes Gemini as active only when both realtime API keys are configured', () => {

@@ -9,14 +9,13 @@ function appendText(text, content) {
     return text + space + content;
 }
 
-function speakerSegments(transcript, sentence) {
+function speakerSegments(transcript, sentence, relay) {
     if (!Array.isArray(transcript?.results)) {
         throw new Error('話者別の解析結果を取得できませんでした。');
     }
 
     const segments = [];
-    const relayLines = [];
-    let relayLine;
+    const relayLines = [];   // 文末句読点まで届いて確定した発言のみ（Gemini へ送る単位）
     let pendingPunctuation = '';
     for (const result of transcript.results) {
         const alternative = result?.alternatives?.[0];
@@ -27,12 +26,13 @@ function speakerSegments(transcript, sentence) {
             if (sentence.line && result.attaches_to !== 'next') sentence.line.text += content;
             if (result.attaches_to === 'next') {
                 pendingPunctuation += content;
-            } else if (relayLine) {
-                relayLine.text += content;
+            } else if (relay.line) {
+                relay.line.text += content;
             }
             if (result.is_eos ?? /[。！？.!?]$/.test(content)) {
                 sentence.line = undefined;
-                relayLine = undefined;
+                if (relay.line && relay.line.text.trim()) relayLines.push(relay.line);
+                relay.line = undefined;
             }
             continue;
         }
@@ -45,11 +45,12 @@ function speakerSegments(transcript, sentence) {
 
         const relayText = appendText(pendingPunctuation, content);
         pendingPunctuation = '';
-        if (relayLine?.speaker !== speaker) {
-            relayLine = { speaker, text: relayText };
-            relayLines.push(relayLine);
+        if (relay.line?.speaker !== speaker) {
+            // 文の途中で話者が変わったら、直前の話者の発言を一旦確定する
+            if (relay.line && relay.line.text.trim()) relayLines.push(relay.line);
+            relay.line = { speaker, text: relayText };
         } else {
-            relayLine.text = appendText(relayLine.text, relayText);
+            relay.line.text = appendText(relay.line.text, relayText);
         }
 
         // The leading word holds the display text across final messages.
@@ -64,6 +65,7 @@ export function openSpeechmatics(apiKey, callbacks, Socket = WebSocket, { enroll
     const socket = new Socket(REALTIME_URL, { headers: { Authorization: `Bearer ${apiKey}` } });
     const pending = [];
     const sentence = {};
+    const relay = {};
     let queuedBytes = 0;
     let sent = 0;
     let ready = false;
@@ -117,7 +119,7 @@ export function openSpeechmatics(apiKey, callbacks, Socket = WebSocket, { enroll
     if (!enroll && !identifiers) {
         config.speaker_diarization_config = {
             ...config.speaker_diarization_config,
-            speaker_sensitivity: 0.6, //話者分離の感度。0.0-1.0で設定。大きいほど話者分離しやすい
+            speaker_sensitivity: 0.9, //話者分離の感度。0.0-1.0で設定。大きいほど話者分離しやすい
         };
     }
         if (enroll || identifiers) config.model = 'enhanced';
@@ -156,7 +158,7 @@ export function openSpeechmatics(apiKey, callbacks, Socket = WebSocket, { enroll
                     break;
                 }
                 case 'AddTranscript': {
-                    const { segments, relayLines } = speakerSegments(result, sentence);
+                    const { segments, relayLines } = speakerSegments(result, sentence, relay);
                     callbacks.final(segments, result.metadata?.end_time, relayLines);
                     break;
                 }

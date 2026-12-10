@@ -536,7 +536,7 @@ private fun ConversationFeedback(feedback: List<String>, waiting: Boolean) {
             if (feedback.isEmpty()) {
                 Text(if (waiting) "通知はまだありません。" else "通知はありません。")
             }
-            feedback.forEach { FeedbackCard(it) }
+            feedback.asReversed().forEach { FeedbackCard(it) }
         }
     }
 }
@@ -569,12 +569,16 @@ private fun FeedbackCard(message: String) {
         shadowElevation = 4.dp,
     ) {
         Box(Modifier.padding(horizontal = 24.dp, vertical = 8.dp)) {
-            category?.let {
-                Text(it.label, Modifier.align(Alignment.TopStart), fontSize = 12.sp, lineHeight = 16.sp, fontFamily = LabelFont)
-            }
+            Text(
+                category?.label ?: DefaultFeedbackLabel,
+                Modifier.align(Alignment.TopStart),
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                fontFamily = LabelFont,
+            )
             Text(
                 category?.body(message) ?: message,
-                Modifier.align(Alignment.CenterStart).padding(top = if (category != null) 16.dp else 0.dp),
+                Modifier.align(Alignment.CenterStart).padding(top = 16.dp),
                 fontFamily = if (category == FeedbackCategory.Discrimination) FontFamily.Serif else DisplayFont,
                 fontSize = 19.sp,
                 lineHeight = 24.sp,
@@ -600,12 +604,15 @@ private fun Notice(message: String, urgent: Boolean) {
 
 private fun percent(value: Double) = "${(value * 100).roundToInt()}%"
 
+private const val DefaultFeedbackLabel = "警告"
 private const val BalanceWarningPrefix = "発話の偏り  ·  "
 
+private fun labeled(vararg names: String) = names.flatMap { listOf("$it：", "$it:") }
+
 internal enum class FeedbackCategory(val label: String, val prefixes: List<String>) {
-    Discrimination("差別", listOf("差別：", "差別:", "差別発言：", "差別発言:")),
+    Discrimination("差別", labeled("差別", "差別発言", "問題発言", "重大警告")),
     Balance("警告・発話の偏り", listOf(BalanceWarningPrefix)),
-    Glossary("用語解説", listOf("用語解説：", "用語解説:"));
+    Glossary("用語解説", labeled("用語解説", "専門用語解説"));
 
     fun body(message: String): String {
         val prefix = prefixes.firstOrNull(message::startsWith) ?: return message
