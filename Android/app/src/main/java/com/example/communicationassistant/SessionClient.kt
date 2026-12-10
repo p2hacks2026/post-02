@@ -7,8 +7,6 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal const val DEPLOYED_SERVER_URL = "https://communicationassistant.fly.dev"
-
 internal data class TranscriptSegment(val speaker: Int, val text: String)
 
 internal data class Speaker(val id: Int, val seconds: Double, val turns: Int, val share: Double)
@@ -35,7 +33,7 @@ internal data class SessionResult(
 
 internal class HttpStatusException(val code: Int, message: String) : IllegalStateException(message)
 
-internal class SessionClient(private val baseUrl: String = DEPLOYED_SERVER_URL) {
+internal class SessionClient(private val baseUrl: String = DEFAULT_SERVER_URL) {
     suspend fun start(enroll: Boolean, voiceProfile: String?) = request(
         "POST", "/sessions?mode=${if (enroll) "enroll" else "microphone"}",
         voiceProfile?.let { JSONObject().put("voiceProfile", JSONArray(it)).toString().toByteArray() },
