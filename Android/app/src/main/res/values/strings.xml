@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">CommunicationAssistant</string>
+    <string name="glass_label">CommunicationAssistant グラス</string>
+    <string name="recording_notification_title">会話を録音中</string>
 </resources>

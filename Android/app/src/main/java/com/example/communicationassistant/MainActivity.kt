@@ -16,7 +16,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.ViewModelProvider
 import com.example.communicationassistant.watchdata.WatchCommand
 import com.example.communicationassistant.watchdata.WatchCommandReply
 import com.example.communicationassistant.ui.theme.CommunicationAssistantTheme
@@ -28,7 +27,7 @@ class MainActivity : ComponentActivity() {
             private set
     }
 
-    private val session by lazy { ViewModelProvider(this)[SessionViewModel::class.java] }
+    private val session by lazy { SessionViewModel.of(application) }
     private var enrollAfterPermission = false
     private val glassDisplay by lazy { GlassDisplayLauncher(this) }
     private val microphonePermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -89,11 +88,6 @@ class MainActivity : ComponentActivity() {
         return true
     }
 
-    /** グラス専用画面からの開始。マイクや通知の許可はスマホ側で求める。 */
-    internal fun startFromGlass(enroll: Boolean) {
-        if (!session.state.value.phase.busy) start(enroll)
-    }
-
     internal fun handleWatchCommand(command: WatchCommand, recordingId: String): WatchCommandReply {
         val state = session.state.value
         return when (command) {
@@ -132,8 +126,8 @@ class MainActivity : ComponentActivity() {
         if (active === this) active = null
         VisibleScreens.hidden(this)
         glassDisplay.stop()
-        // 外部ディスプレイの抜き差しによる再生成では録音を止めない。
-        if (!isChangingConfigurations) session.stop()
+        // 外部ディスプレイの抜き差しによる再生成と、グラス画面が表示されている間は録音を止めない。
+        if (!isChangingConfigurations && !VisibleScreens.any) session.stop()
         super.onStop()
     }
 }

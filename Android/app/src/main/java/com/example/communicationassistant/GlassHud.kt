@@ -77,7 +77,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.example.communicationassistant.palette.AppPalette
 import com.example.communicationassistant.palette.recordingTime
-import kotlinx.coroutines.delay
 import kotlin.math.min
 
 private const val TRANSCRIPT_LINES = 3
@@ -155,12 +154,12 @@ private val PillShape = RoundedCornerShape(75.dp)
  * 純黒の背景に、視界の中央を空けて四隅だけを使う。カードの配色・発話割合・アニメーションはスマホに揃える。
  * 会話前は右上に開始ボタン、会話中は左上に発話割合、右上に録音時間と停止ボタン、左下に文字起こし、右下に通知。
  *
- * @param onStart 会話（enroll が true なら声の登録）を始める。スマホの操作画面が開いていなければ false。
+ * @param onStart 会話（enroll が true なら声の登録）を始める。
  */
 @Composable
 internal fun GlassHudScreen(
     state: SessionUiState,
-    onStart: (enroll: Boolean) -> Boolean,
+    onStart: (enroll: Boolean) -> Unit,
     onStop: () -> Unit,
 ) {
     val content = glassHudContent(state)
@@ -288,23 +287,15 @@ private fun NotificationStack(cards: List<GlassCard>, modifier: Modifier = Modif
 private fun IdleLayer(
     content: GlassHudContent,
     state: SessionUiState,
-    onStart: (enroll: Boolean) -> Boolean,
+    onStart: (enroll: Boolean) -> Unit,
     onStop: () -> Unit,
 ) {
     var showEnrollment by remember { mutableStateOf(false) }
-    var phoneClosed by remember { mutableStateOf(false) }
     val enrolling = state.enrolling && state.phase.busy
     LaunchedEffect(state.enrolling, state.phase) {
         // 登録できたらパネルを閉じる。スマホの登録シートと同じ動き。
         if (state.enrolling && state.phase == Phase.Complete) showEnrollment = false
     }
-    LaunchedEffect(phoneClosed) {
-        if (phoneClosed) {
-            delay(5_000)
-            phoneClosed = false
-        }
-    }
-    val request: (Boolean) -> Unit = { enroll -> phoneClosed = !onStart(enroll) }
 
     Box(Modifier.fillMaxSize()) {
         Column(
@@ -316,14 +307,14 @@ private fun IdleLayer(
                 StartButton(
                     enabled = !state.phase.busy,
                     // 声の登録は必須。未登録なら登録パネルを開く。
-                    onClick = { if (state.voiceRegistered) request(false) else showEnrollment = true },
+                    onClick = { if (state.voiceRegistered) onStart(false) else showEnrollment = true },
                 )
             }
-            val notice = if (phoneClosed) "スマホでアプリを開いてから操作してください。" else content.notice
+            val notice = content.notice
             AnimatedVisibility(notice != null && !enrolling && !showEnrollment, enter = fadeIn(), exit = fadeOut()) {
                 GlassNotice(
                     notice.orEmpty(),
-                    urgent = content.urgentNotice || phoneClosed,
+                    urgent = content.urgentNotice,
                     onClick = { showEnrollment = true }.takeIf { !state.voiceRegistered },
                 )
             }
@@ -335,8 +326,7 @@ private fun IdleLayer(
             ) {
                 VoiceRegistrationPanel(
                     state = state,
-                    phoneClosed = phoneClosed,
-                    onRecord = { request(true) },
+                    onRecord = { onStart(true) },
                     onStop = onStop,
                     onClose = { showEnrollment = false },
                 )
@@ -409,7 +399,6 @@ private fun EndConversationPanel(onContinue: () -> Unit, onFinish: () -> Unit) {
 @Composable
 private fun VoiceRegistrationPanel(
     state: SessionUiState,
-    phoneClosed: Boolean,
     onRecord: () -> Unit,
     onStop: () -> Unit,
     onClose: () -> Unit,
@@ -418,7 +407,6 @@ private fun VoiceRegistrationPanel(
     val recording = enrolling && state.phase == Phase.Recording
     val elapsed = recordingTime(state.recordingStartedAtMillis.takeIf { recording })
     val status = when {
-        phoneClosed -> "スマホでアプリを開いてから操作してください。"
         enrolling && state.phase == Phase.Connecting -> "接続中…"
         recording -> "録音中 ${elapsed ?: "0:00"}　読み終えたらマイクを押してください。"
         enrolling -> "登録中…"

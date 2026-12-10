@@ -70,16 +70,21 @@ internal data class ConversationLog(
     val feedback: List<FeedbackItem>,
 )
 
-private val mutableCurrent = MutableStateFlow<SessionViewModel?>(null)
-
 internal class SessionViewModel(application: Application) : AndroidViewModel(application) {
     companion object {
-        /** グラス専用画面が、操作画面と同じ会話状態を参照するための現在のセッション。 */
-        val current = mutableCurrent.asStateFlow()
+        private var shared: SessionViewModel? = null
+
+        /**
+         * スマホの画面にもグラス画面にも属さない、プロセスで1つの会話状態。
+         * どちらの画面が閉じても録音を続けられるよう、画面の ViewModel ストアには置かない。
+         */
+        fun of(application: Application): SessionViewModel =
+            synchronized(this) { shared ?: SessionViewModel(application).also { shared = it } }
     }
 
     private val notifications = FeedbackNotifications(application)
     private val watch = WatchFeedbackPublisher(application)
+    private var serviceRunning = false
     private val voiceProfiles = application.getSharedPreferences("voice_profiles", Context.MODE_PRIVATE)
     private val settings = application.getSharedPreferences("settings", Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -98,9 +103,9 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
     private var stopping: AtomicBoolean? = null
 
     init {
-        mutableCurrent.value = this
         scope.launch {
             state.collect { snapshot ->
+                updateRecordingService(application, snapshot.phase.busy)
                 val recording = snapshot.phase == Phase.Recording && !snapshot.enrolling
                 watch.publish(
                     recording = recording,
@@ -110,6 +115,15 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
                     notificationSettings = snapshot.notificationSettings,
                 )
             }
+        }
+    }
+
+    /** 会話中だけマイク用のフォアグラウンドサービスを動かし、画面が消えても録音を続ける。 */
+    private fun updateRecordingService(application: Application, busy: Boolean) {
+        if (busy == serviceRunning) return
+        serviceRunning = busy
+        runCatching {
+            if (busy) ConversationService.start(application) else ConversationService.stop(application)
         }
     }
 
@@ -248,7 +262,6 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
     }
 
     override fun onCleared() {
-        if (mutableCurrent.value === this) mutableCurrent.value = null
         stopping?.set(true)
         scope.cancel()
         super.onCleared()

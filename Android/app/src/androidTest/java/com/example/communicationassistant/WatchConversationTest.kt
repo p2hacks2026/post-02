@@ -3,7 +3,6 @@ package com.example.communicationassistant
 import android.Manifest
 import android.os.SystemClock
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -34,7 +33,7 @@ class WatchConversationTest {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             lateinit var session: SessionViewModel
             scenario.onActivity {
-                session = ViewModelProvider(it)[SessionViewModel::class.java]
+                session = SessionViewModel.of(it.application)
             }
 
             assertEquals(WatchCommandReply.Accepted.name, request(WatchCommand.Start))
