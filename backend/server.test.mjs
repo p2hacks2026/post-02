@@ -335,7 +335,7 @@ test('streams partial and final Japanese transcripts to Android before recording
         audio_format: { type: 'raw', encoding: 'pcm_s16le', sample_rate: 16000 },
         transcription_config: {
             language: 'ja', diarization: 'speaker', enable_partials: true, max_delay: 2,
-            speaker_diarization_config: { speaker_sensitivity: 0.7 },
+            speaker_diarization_config: { speaker_sensitivity: 0.8 },
         },
     });
     await request('PUT', `${path}/audio/0`, Buffer.alloc(BYTES_PER_SECOND));
