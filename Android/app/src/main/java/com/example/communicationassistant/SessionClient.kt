@@ -123,7 +123,11 @@ internal class SessionClient(private val baseUrl: String = DEPLOYED_SERVER_URL) 
                 (0 until entries.length()).mapNotNull { index ->
                     val entry = entries.optJSONObject(index) ?: return@mapNotNull null
                     val message = entry.optionalText("message") ?: return@mapNotNull null
-                    FeedbackItem(entry.optionalText("category")?.let(::feedbackCategory), message)
+                    FeedbackItem(
+                        entry.optionalText("category")?.let(::feedbackCategory),
+                        message,
+                        target = entry.optionalText("target"),
+                    )
                 }
             },
         )

@@ -3,6 +3,7 @@ package com.example.communicationassistant
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
@@ -26,17 +27,24 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
@@ -46,10 +54,14 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -69,7 +81,7 @@ private val PanelShape = RoundedCornerShape(20.dp)
 private val EndingSheetShape = RoundedCornerShape(topStart = 40.dp, topEnd = 40.dp)
 private val ConversationDate = DateTimeFormatter.ofPattern("yyyy / MM / dd  HH:mm", Locale.ROOT)
 
-private enum class ConversationPage { Home, Review, Recording }
+private enum class ConversationPage { Home, Review, Recording, Settings }
 
 private data class ReviewContent(val title: String, val result: SessionResult, val feedback: List<FeedbackItem>)
 
@@ -80,9 +92,9 @@ private fun pageTransition(from: ConversationPage, to: ConversationPage): Conten
     val offset = tween<IntOffset>(PageTransitionMillis, easing = FastOutSlowInEasing)
     val fade = tween<Float>(PageTransitionMillis, easing = FastOutSlowInEasing)
     return when {
-        from == ConversationPage.Home && to == ConversationPage.Review ->
+        from == ConversationPage.Home && (to == ConversationPage.Review || to == ConversationPage.Settings) ->
             slideInHorizontally(offset) { it } togetherWith slideOutHorizontally(offset) { -it }
-        from == ConversationPage.Review && to == ConversationPage.Home ->
+        (from == ConversationPage.Review || from == ConversationPage.Settings) && to == ConversationPage.Home ->
             slideInHorizontally(offset) { -it } togetherWith slideOutHorizontally(offset) { it }
         from == ConversationPage.Recording && to == ConversationPage.Review ->
             (fadeIn(fade) togetherWith slideOutVertically(offset) { it }).apply { targetContentZIndex = -1f }
@@ -96,11 +108,14 @@ internal fun ConversationScreen(
     state: SessionUiState,
     start: (Boolean) -> Unit,
     stop: () -> Unit,
-    deleteVoiceProfile: () -> Unit,
+    updateNotificationSettings: (NotificationSettings) -> Unit = {},
 ) {
     var selectedLogId by rememberSaveable { mutableStateOf<String?>(null) }
     var reviewedSessionId by rememberSaveable { mutableStateOf<String?>(null) }
-    var showVoiceProfile by rememberSaveable { mutableStateOf(false) }
+    var showSettings by rememberSaveable { mutableStateOf(false) }
+    var showVoiceSheet by rememberSaveable { mutableStateOf(false) }
+    // 声の登録は必須。未登録で会話を始めようとしたら登録シートを開く。
+    val startConversation: () -> Unit = { if (state.voiceRegistered) start(false) else showVoiceSheet = true }
     val active = state.phase.busy
     val recording = active && !state.enrolling
     val completedResult = state.result?.takeIf {
@@ -117,12 +132,14 @@ internal fun ConversationScreen(
     val error = state.error ?: state.result?.error
 
     BackHandler(enabled = !recording && reviewResult != null, onBack = closeReview)
+    BackHandler(enabled = !recording && reviewResult == null && showSettings) { showSettings = false }
 
     Scaffold(containerColor = AppPalette.Cream, contentColor = AppPalette.Navy) { insets ->
         Box(Modifier.fillMaxSize().padding(insets)) {
             val screen = when {
                 recording -> ConversationPage.Recording
                 reviewResult != null -> ConversationPage.Review
+                showSettings -> ConversationPage.Settings
                 else -> ConversationPage.Home
             }
             val currentReview = reviewResult?.let {
@@ -144,6 +161,13 @@ internal fun ConversationScreen(
             ) { page ->
                 when (page) {
                     ConversationPage.Recording -> RecordingScreen(state, onStop = stop)
+                    ConversationPage.Settings -> SettingsScreen(
+                        voiceRegistered = state.voiceRegistered,
+                        settings = state.notificationSettings,
+                        onBack = { showSettings = false },
+                        onVoiceRegistration = { showVoiceSheet = true },
+                        onSettingsChange = updateNotificationSettings,
+                    )
                     ConversationPage.Review -> (currentReview ?: lastReview[0])?.let { review ->
                         key(review.result.id) {
                             HistoryDetailScreen(
@@ -168,7 +192,7 @@ internal fun ConversationScreen(
                             ConversationButton(
                                 title = title,
                                 hint = "タップで録音終了".takeIf { state.phase == Phase.Recording },
-                                onClick = { if (active) stop() else start(false) },
+                                onClick = { if (active) stop() else startConversation() },
                                 enabled = state.phase != Phase.Finishing,
                                 active = active,
                                 showStartSymbol = !active,
@@ -184,6 +208,13 @@ internal fun ConversationScreen(
                                     Text("静かな場所で一人で約20秒話してください。")
                                 } else if (!active) {
                                     Text("過去の会話", fontSize = 19.sp, fontFamily = DisplayFont)
+                                    if (!state.voiceRegistered) {
+                                        Notice(
+                                            "会話を始める前に、自分の声を登録してください。",
+                                            urgent = false,
+                                            onClick = { showVoiceSheet = true },
+                                        )
+                                    }
                                     if (error != null) Notice(error, urgent = true)
                                     if (state.enrolling && state.phase == Phase.Complete) {
                                         Notice("自分の声を登録しました", urgent = false)
@@ -197,9 +228,24 @@ internal fun ConversationScreen(
                                             onClick = { selectedLogId = log.result.id },
                                         )
                                     }
-                                    TextButton(onClick = { showVoiceProfile = true }) { Text("自分の声") }
                                 }
                                 Spacer(Modifier.height(8.dp))
+                            }
+                        }
+                        // Figma 1:5: 右上の歯車で設定画面（267:339）へ。
+                        if (!active) {
+                            Box(
+                                Modifier.align(Alignment.TopEnd).padding(end = 14.dp).size(48.dp)
+                                    .clip(RoundedCornerShape(24.dp))
+                                    .clickable(role = Role.Button) { showSettings = true }
+                                    .semantics { contentDescription = "設定" },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Image(
+                                    painterResource(R.drawable.ic_settings),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(width = 30.84.dp, height = 33.5.dp),
+                                )
                             }
                         }
                     }
@@ -208,29 +254,12 @@ internal fun ConversationScreen(
         }
     }
 
-    if (showVoiceProfile) {
-        AlertDialog(
-            onDismissRequest = { showVoiceProfile = false },
-            title = { Text("自分の声") },
-            text = {
-                Column(
-                    Modifier.persistentVerticalScroll(rememberScrollState(), endInset = 0.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Text(if (state.voiceRegistered) "登録済み" else "未登録")
-                    Text("静かな場所で、録音開始後に一人で約20秒話してください。")
-                    OutlinedButton(onClick = {
-                        showVoiceProfile = false
-                        start(true)
-                    }) {
-                        Text(if (state.voiceRegistered) "自分の声を再登録" else "自分の声を登録")
-                    }
-                    if (state.voiceRegistered) {
-                        TextButton(onClick = deleteVoiceProfile) { Text("登録を削除") }
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { showVoiceProfile = false }) { Text("閉じる") } },
+    if (showVoiceSheet || (state.enrolling && active)) {
+        VoiceRegistrationSheet(
+            state = state,
+            onRecord = { start(true) },
+            onStop = stop,
+            onDismiss = { showVoiceSheet = false },
         )
     }
 }
@@ -402,7 +431,7 @@ private fun RecordingScreen(state: SessionUiState, onStop: () -> Unit) {
             ) {
                 SpeechBalance(state.result?.speakers.orEmpty())
                 TranscriptPanel(state.result)
-                ConversationFeedback(state.feedback, waiting = true)
+                ConversationFeedback(state.liveFeedback, waiting = true)
             }
         }
     }
@@ -492,6 +521,232 @@ private fun EndConversationSheet(onContinue: () -> Unit, onFinish: () -> Unit) {
     }
 }
 
+// Figma 設定画面（267:339）。声の登録と通知の種類ごとのオン・オフ。下部の空欄は今後の設定項目の枠。
+@Composable
+private fun SettingsScreen(
+    voiceRegistered: Boolean,
+    settings: NotificationSettings,
+    onBack: () -> Unit,
+    onVoiceRegistration: () -> Unit,
+    onSettingsChange: (NotificationSettings) -> Unit,
+) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        Column(Modifier.widthIn(max = 520.dp).fillMaxSize().padding(top = 38.dp)) {
+            ConversationHeader("設定", onBack, Modifier.padding(horizontal = 39.dp))
+            Column(
+                Modifier.fillMaxWidth().weight(1f).persistentVerticalScroll(rememberScrollState(), endInset = 19.dp)
+                    .padding(horizontal = 39.dp),
+            ) {
+                Spacer(Modifier.height(42.dp))
+                SettingsCard(onClick = onVoiceRegistration) {
+                    Row(
+                        Modifier.fillMaxSize().padding(start = 46.dp, end = 26.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("声の登録", Modifier.weight(1f), fontSize = 19.sp, fontFamily = DisplayFont)
+                        Text(
+                            if (voiceRegistered) "登録済み" else "未登録",
+                            color = if (voiceRegistered) AppPalette.Navy.copy(alpha = 0.6f) else AppPalette.Coral,
+                            fontSize = 13.sp,
+                            fontFamily = LabelFont,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(30.dp))
+                NotificationSettingsCard(settings, onSettingsChange)
+                Spacer(Modifier.height(29.dp))
+                SettingsCard {}
+                Spacer(Modifier.height(11.dp))
+                SettingsCard {}
+                Spacer(Modifier.height(11.dp))
+                SettingsCard {}
+                Spacer(Modifier.height(24.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsCard(
+    modifier: Modifier = Modifier,
+    height: Dp = 88.dp,
+    onClick: (() -> Unit)? = null,
+    content: @Composable () -> Unit,
+) {
+    val cardModifier = modifier.fillMaxWidth().height(height)
+    val border = BorderStroke(1.dp, AppPalette.Coral)
+    if (onClick != null) {
+        Surface(onClick, cardModifier, shape = PanelShape, color = AppPalette.Cream, contentColor = AppPalette.Navy, border = border) {
+            content()
+        }
+    } else {
+        Surface(cardModifier, shape = PanelShape, color = AppPalette.Cream, contentColor = AppPalette.Navy, border = border) {
+            content()
+        }
+    }
+}
+
+// Figma 通知（274:455）。全体をオフにすると各項目は 40% の不透明度でオフ表示になる。
+@Composable
+private fun NotificationSettingsCard(settings: NotificationSettings, onChange: (NotificationSettings) -> Unit) {
+    SettingsCard(height = 234.dp) {
+        Column(Modifier.fillMaxSize().padding(top = 25.dp)) {
+            SettingRow(
+                label = "通知",
+                checked = settings.enabled,
+                onCheckedChange = { onChange(settings.copy(enabled = it)) },
+                labelStart = 46.dp,
+            )
+            Spacer(Modifier.height(11.dp))
+            Box(Modifier.padding(start = 36.dp, end = 35.dp).fillMaxWidth().height(1.dp).background(AppPalette.Coral))
+            Spacer(Modifier.height(8.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                NotificationGroup.entries.forEach { group ->
+                    SettingRow(
+                        label = group.label,
+                        checked = settings.enabled && settings.isOn(group),
+                        onCheckedChange = { onChange(settings.with(group, it)) },
+                        labelStart = 65.dp,
+                        enabled = settings.enabled,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    labelStart: Dp,
+    enabled: Boolean = true,
+) {
+    Row(
+        Modifier.fillMaxWidth().height(40.dp)
+            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange)
+            .padding(start = labelStart, end = 35.dp)
+            .alpha(if (enabled) 1f else 0.4f),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, Modifier.weight(1f), fontSize = 19.sp, fontFamily = DisplayFont)
+        SettingsSwitch(checked)
+    }
+}
+
+// Figma スイッチ（274:411）。On は Coral の溝に Wine のつまみ、Off は灰色の溝に白いつまみ。
+@Composable
+private fun SettingsSwitch(checked: Boolean) {
+    val position by animateFloatAsState(
+        targetValue = if (checked) 1f else 0f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "switchHandle",
+    )
+    val track by animateColorAsState(if (checked) AppPalette.Coral else SwitchOffTrack, label = "switchTrack")
+    val handle by animateColorAsState(if (checked) AppPalette.Wine else Color.White, label = "switchHandleColor")
+    Box(Modifier.size(width = 80.dp, height = 40.dp)) {
+        Box(
+            Modifier.align(Alignment.Center).fillMaxWidth().height(28.dp)
+                .background(track, RoundedCornerShape(40.dp)),
+        )
+        Box(
+            Modifier.offset { IntOffset((40.dp.toPx() * position).roundToInt(), 0) }
+                .size(40.dp).shadow(2.dp, CircleShape).background(handle, CircleShape),
+        )
+    }
+}
+
+// Figma 音声登録ボトムアップ（284:603）。マイクを押すと録音し、読み終えて再度押すか約20秒で登録する。
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun VoiceRegistrationSheet(
+    state: SessionUiState,
+    onRecord: () -> Unit,
+    onStop: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val enrolling = state.enrolling && state.phase.busy
+    val busy by rememberUpdatedState(state.phase.busy)
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { it != SheetValue.Hidden || !busy },
+    )
+    var started by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(enrolling, state.phase) {
+        if (enrolling) {
+            started = true
+        } else if (started && state.enrolling && state.phase == Phase.Complete) {
+            // 登録できたらシートを閉じる。ホームに「自分の声を登録しました」が表示される。
+            sheetState.hide()
+            onDismiss()
+        }
+    }
+    val sheetHeight = LocalConfiguration.current.screenHeightDp.dp * 0.625f
+    val recording = enrolling && state.phase == Phase.Recording
+    val elapsed = recordingTime(state.recordingStartedAtMillis.takeIf { recording })
+    val status = when {
+        enrolling && state.phase == Phase.Connecting -> "接続中…"
+        recording -> "録音中 ${elapsed ?: "0:00"}　読み終えたらマイクを押してください。"
+        enrolling -> "登録中…"
+        started && state.enrolling && state.phase == Phase.Failed -> state.error ?: "登録できませんでした。もう一度お試しください。"
+        !state.voiceRegistered -> "会話を始めるには、自分の声の登録が必要です。"
+        else -> "登録済みです。マイクを押すと登録し直せます。"
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = { if (!busy) onDismiss() },
+        sheetState = sheetState,
+        shape = EndingSheetShape,
+        containerColor = AppPalette.Navy,
+        contentColor = AppPalette.Cream,
+        scrimColor = Color.Black.copy(alpha = 0.25f),
+        dragHandle = {
+            Box(
+                Modifier.padding(top = 12.dp).size(width = 140.dp, height = 6.dp)
+                    .background(AppPalette.Cream.copy(alpha = 0.4f), RoundedCornerShape(75.dp)),
+            )
+        },
+    ) {
+        Column(
+            Modifier.fillMaxWidth().height(sheetHeight - 18.dp)
+                .padding(start = 50.dp, end = 50.dp, top = 37.dp, bottom = 10.dp),
+        ) {
+            Text("マイクボタンを押して次の文章を声に出して読んでください", fontSize = 20.sp, lineHeight = 25.sp, fontFamily = DisplayFont)
+            Spacer(Modifier.height(12.dp))
+            Column(
+                Modifier.weight(1f).fillMaxWidth().persistentVerticalScroll(
+                    rememberScrollState(), endInset = 0.dp, thumbColor = AppPalette.Cream.copy(alpha = 0.60f),
+                ).padding(horizontal = 7.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Text(EnrollmentScript, fontSize = 16.sp, lineHeight = 22.sp, fontFamily = LabelFont)
+                Text(
+                    status,
+                    Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    color = AppPalette.Peach,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    fontFamily = LabelFont,
+                )
+            }
+            val canTap = !enrolling || recording
+            Image(
+                painterResource(if (enrolling) R.drawable.voice_mic_active else R.drawable.voice_mic_idle),
+                contentDescription = if (recording) "録音を終了して登録" else "録音開始",
+                modifier = Modifier.align(Alignment.CenterHorizontally)
+                    .offset(y = if (enrolling) 10.dp else 0.dp)
+                    .size(88.dp).clip(CircleShape)
+                    .clickable(enabled = canTap, role = Role.Button) { if (recording) onStop() else onRecord() },
+            )
+        }
+    }
+}
+
+private const val EnrollmentScript =
+    "「今日は天気も良くて、お出かけ日和ですね。最近気になっていたカフェがあるので、あとで行ってみませんか？" +
+        "美味しいコーヒーとケーキがあるみたいなんです。それでは、今日も一日よろしくお願いします。」"
+
 @Composable
 private fun SpeechBalance(
     speakers: List<Speaker>,
@@ -500,7 +755,13 @@ private fun SpeechBalance(
 ) {
     val hasSpeech = speakers.any { it.share > 0 }
     val selfShare = (speakers.firstOrNull { it.id == 0 }?.share ?: 0.0).coerceIn(0.0, 1.0)
-    val otherShare = speakers.filter { it.id != 0 }.sumOf { it.share }.coerceIn(0.0, 1.0)
+    // 相手が複数いる場合は、相手側の帯を話者ごとに区切って色を変える。数値は本人と相手の合計のみ表示する。
+    val others = speakers.filter { it.id != 0 && it.share > 0 }.sortedBy { it.id }
+    val otherShare = others.sumOf { it.share }.coerceIn(0.0, 1.0)
+    val balanceDescription = buildList {
+        add("あなた ${percent(selfShare)}")
+        if (others.size > 1) others.forEach { add("${speakerName(it.id)} ${percent(it.share)}") } else add("相手 ${percent(otherShare)}")
+    }.joinToString("、", prefix = "発話割合 ")
     val barHeight = if (reviewing) 26.dp else 30.dp
     // Figma: 0.1 秒後に Ease out 0.4 秒で伸び、Bouncy に最終値へ戻る。以降の更新はバウンスで追従する。
     val fill = remember { Animatable(0f) }
@@ -525,10 +786,24 @@ private fun SpeechBalance(
             Canvas(
                 Modifier.fillMaxWidth().height(barHeight).clip(PanelShape)
                     .border(1.dp, AppPalette.Coral, PanelShape)
-                    .semantics { contentDescription = "発話割合" },
+                    .semantics { contentDescription = balanceDescription },
             ) {
                 drawRect(AppPalette.Peach)
                 val divider = size.width * fill.value.coerceIn(0f, 1f)
+                var segmentStart = divider
+                others.forEachIndexed { index, speaker ->
+                    val width = if (otherShare > 0) (size.width - divider) * (speaker.share / otherShare).toFloat() else 0f
+                    if (index % 2 == 1) {
+                        drawRect(OtherSpeakerAlternate, topLeft = Offset(segmentStart, 0f), size = Size(width, size.height))
+                    }
+                    if (index > 0) {
+                        drawLine(
+                            AppPalette.Cream, Offset(segmentStart, 0f), Offset(segmentStart, size.height),
+                            strokeWidth = 2.dp.toPx(),
+                        )
+                    }
+                    segmentStart += width
+                }
                 val wave = min(4.dp.toPx(), min(divider, size.width - divider))
                 drawPath(
                     Path().apply {
@@ -666,11 +941,19 @@ private fun FeedbackCard(item: FeedbackItem) {
                 lineHeight = 16.sp,
                 fontFamily = LabelFont,
             )
+            // #112: 用語解説は「用語：説明」、問題発言・重大警告・失言・敬語は「「発言」：説明」の形で示す。
+            val target = item.targetLabel
             Text(
-                item.message,
+                buildAnnotatedString {
+                    if (target != null) {
+                        withStyle(SpanStyle(fontSize = 19.sp)) { append(target) }
+                        append("：")
+                    }
+                    append(item.message)
+                },
                 Modifier.align(Alignment.CenterStart).padding(top = 16.dp),
                 fontFamily = if (alert) FontFamily.Serif else DisplayFont,
-                fontSize = 19.sp,
+                fontSize = if (target != null) 16.sp else 19.sp,
                 lineHeight = 24.sp,
                 fontWeight = if (alert) FontWeight.ExtraBold else FontWeight.Normal,
             )
@@ -679,20 +962,25 @@ private fun FeedbackCard(item: FeedbackItem) {
 }
 
 @Composable
-private fun Notice(message: String, urgent: Boolean) {
+private fun Notice(message: String, urgent: Boolean, onClick: (() -> Unit)? = null) {
     val colors = MaterialTheme.colorScheme
     Surface(
         shape = PanelShape,
         color = if (urgent) colors.errorContainer else colors.surface,
         contentColor = if (urgent) colors.onErrorContainer else colors.onSurface,
         border = if (urgent) null else BorderStroke(1.dp, AppPalette.Coral),
-        modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
+        modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }
+            .then(if (onClick != null) Modifier.clip(PanelShape).clickable(role = Role.Button, onClick = onClick) else Modifier),
     ) {
         Text(message, modifier = Modifier.padding(14.dp), style = MaterialTheme.typography.bodyLarge)
     }
 }
 
 private fun percent(value: Double) = "${(value * 100).roundToInt()}%"
+
+/** 相手が複数いるときに、隣り合う話者を見分けるための2色目。 */
+private val OtherSpeakerAlternate = lerp(AppPalette.Peach, AppPalette.Cream, 0.5f)
+private val SwitchOffTrack = Color(0xFF9E9E9E)
 
 private const val DefaultFeedbackLabel = "警告"
 private const val BalanceWarningPrefix = "発話の偏り  ·  "
