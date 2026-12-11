@@ -109,7 +109,7 @@ const SYSTEM_PROMPT = `会話の文字起こしを読み、「今回の発言」
 - 1候補につき1要素とし、2〜3件出す。target: 候補（例: キャラクター名）。message: 答えるときに使える特徴や根拠。
 - 好みを聞く質問でも、作品・人物・物事の知識が答えに必要なら対象とする（例:「ワンピースのキャラで誰が好き？」→ キャラクター名と特徴）。
 - 誘い、予定、近況など、知識がなくても本人が自分で判断して答えられる質問は対象外（例:「明日いっしょにご飯行かない？」）。
-- 感想や同意を求めるだけの問いかけ、はい／いいえで答える経験や事実の確認も対象外（例:「難しくなかった？」「面白いよね？」「行ったことある？」「調べたことある？」）。「ある／ない」「はい／いいえ」を候補にしない。
+- 感想や同意を求めるだけの問いかけ、はい／いいえで答える経験や事実の確認も対象外（例:「難しくなかった？」「面白いよね？」「行ったことある？」「調べたことある？」「昨日の試合見た？」）。「ある／ない」「はい／いいえ」を候補にしない。
 - 質問の中に出てきた語そのものは候補にしない（例:「ノエルのいいところってどこ？」の候補に「ノエル」は出さず、ノエルの長所を候補にする）。ただし「AとBのどっち？」のように選択肢を挙げる質問では、正しい選択肢1件だけを候補にする。
 - 本人がすでに答えている場合は出さない。
 
@@ -728,8 +728,13 @@ function inQuestion(raw, lines, target) {
     const word = normalizeTerm(target);
     const line = normalizeTerm(lines[Number(raw?.line) - 1]?.text);
     // 「AとBのどっち？」のように選択肢を挙げる質問は、質問に出た語が答えになる
-    if (/どっち|どちら|どれ/.test(line)) return false;
+    if (isChoiceQuestion(line)) return false;
     return matchable(word) && line.includes(word);
+}
+
+/** 選択肢を挙げて、どれかを尋ねる質問か。 */
+function isChoiceQuestion(text) {
+    return /どっち|どちら|どれ/.test(String(text ?? ''));
 }
 
 /** 部分一致の照合に使える長さか（短すぎる語は、関係ない語に含まれてしまう）。英数字だけの語は3文字以上。 */
@@ -1028,9 +1033,15 @@ export class Relay {
                     return;
                 }
                 const utterance = lines[Number(head.line) - 1]?.utterance ?? '';
+                // 選択肢を挙げる質問（「AとBのどっち？」）は、文末まで聞いてから正解の1件だけを出す
+                const choice = category === '回答候補' && isChoiceQuestion(lines[Number(head.line) - 1]?.text);
+                if (choice && tail) {
+                    skipped.add(head.index);
+                    return;
+                }
                 const candidates = (this.candidateCounts.get(utterance) ?? 0) + 1;
                 if (category === '回答候補') this.candidateCounts.set(utterance, candidates);
-                if (category === '回答候補' && candidates > MAX_CANDIDATES_PER_RUN) {
+                if (category === '回答候補' && candidates > (choice ? 1 : MAX_CANDIDATES_PER_RUN)) {
                     skipped.add(head.index);
                     return;
                 }
