@@ -39,6 +39,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
@@ -83,6 +86,7 @@ import kotlin.math.roundToInt
 private val DisplayFont = FontFamily(Font(R.font.nikumaru))
 private val LabelFont = FontFamily(Font(R.font.corporate_logo_medium, FontWeight.Medium))
 private const val JellyDamping = 0.28f
+private val ButtonLip = 10.dp
 private const val JellySpreadX = 1.05f
 private const val JellySquashY = 0.86f
 private val PanelShape = RoundedCornerShape(20.dp)
@@ -362,85 +366,97 @@ private fun ConversationButton(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    // アクアボタン風のゼリー: 押すと横に広がって縦に潰れ、離すとぷるぷると震えて戻る。
-    val jelly = spring(dampingRatio = JellyDamping, stiffness = Spring.StiffnessMediumLow)
+    // ぷるぷるのゼリー: 押すと厚みの分だけ沈んで横に広がり、離すとぷるぷると震えて戻る。
+    val jelly = spring<Float>(dampingRatio = JellyDamping, stiffness = Spring.StiffnessMediumLow)
     val squashX by animateFloatAsState(if (pressed) JellySpreadX else 1f, jelly, label = "jellyX")
     val squashY by animateFloatAsState(if (pressed) JellySquashY else 1f, jelly, label = "jellyY")
-    val gloss by animateFloatAsState(if (pressed) 0.55f else 1f, jelly, label = "jellyGloss")
+    val sink by animateFloatAsState(if (pressed) 1f else 0f, jelly, label = "jellySink")
     val shape = RoundedCornerShape(75.dp)
     val body = if (active) AppPalette.Peach else AppPalette.Coral
+    val lip = lerp(body, Color.Black, 0.28f)
     val content = if (active) AppPalette.Navy else AppPalette.Cream
+    val lipPx = with(LocalDensity.current) { ButtonLip.toPx() }
 
     Box(
-        modifier = modifier.fillMaxWidth().heightIn(min = 127.dp)
-            .graphicsLayer { scaleX = squashX; scaleY = squashY }
-            .shadow(8.dp, shape, ambientColor = body, spotColor = body)
-            .clip(shape)
-            .background(Brush.verticalGradient(listOf(lerp(body, Color.White, 0.18f), body, lerp(body, Color.Black, 0.10f))))
-            .aquaGloss(gloss)
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                enabled = enabled,
-                role = Role.Button,
-                onClick = onClick,
-            )
-            .semantics {
-                if (showStartSymbol || elapsed != null) contentDescription = title else liveRegion = LiveRegionMode.Polite
+        modifier = modifier.fillMaxWidth().padding(bottom = ButtonLip)
+            .graphicsLayer {
+                scaleX = squashX
+                scaleY = squashY
+                transformOrigin = TransformOrigin(0.5f, 1f)
             },
-        contentAlignment = Alignment.Center,
     ) {
-        CompositionLocalProvider(LocalContentColor provides content) {
-            Column(
-                Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
-            ) {
-                when {
-                    showStartSymbol -> Canvas(Modifier.size(width = 46.dp, height = 52.dp)) {
-                        val triangle = Path().apply {
-                            moveTo(0f, 0f); lineTo(size.width, size.height / 2f); lineTo(0f, size.height); close()
+        // 下の厚み（台座）。押すと顔がここへ沈む。
+        Box(
+            Modifier.matchParentSize().offset(y = ButtonLip)
+                .shadow(8.dp, shape, ambientColor = body, spotColor = body)
+                .clip(shape)
+                .background(Brush.verticalGradient(listOf(lerp(lip, Color.White, 0.08f), lip))),
+        )
+        Box(
+            Modifier.fillMaxWidth().heightIn(min = 127.dp - ButtonLip)
+                .graphicsLayer { translationY = lipPx * 0.8f * sink }
+                .clip(shape)
+                .background(
+                    Brush.radialGradient(
+                        0f to lerp(body, Color.White, 0.22f),
+                        0.75f to body,
+                        1f to lerp(body, Color.Black, 0.08f),
+                        radius = 700f,
+                    ),
+                )
+                .border(
+                    3.dp,
+                    Brush.verticalGradient(listOf(lerp(body, Color.White, 0.45f), lerp(body, Color.Black, 0.12f))),
+                    shape,
+                )
+                .aquaDots()
+                .clickable(
+                    interactionSource = interaction,
+                    indication = null,
+                    enabled = enabled,
+                    role = Role.Button,
+                    onClick = onClick,
+                )
+                .semantics {
+                    if (showStartSymbol || elapsed != null) contentDescription = title else liveRegion = LiveRegionMode.Polite
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            CompositionLocalProvider(LocalContentColor provides content) {
+                Column(
+                    Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+                ) {
+                    when {
+                        showStartSymbol -> Canvas(Modifier.size(width = 46.dp, height = 52.dp)) {
+                            val triangle = Path().apply {
+                                moveTo(0f, 0f); lineTo(size.width, size.height / 2f); lineTo(0f, size.height); close()
+                            }
+                            drawPath(triangle, AppPalette.Peach)
                         }
-                        drawPath(triangle, AppPalette.Peach)
+                        elapsed != null -> {
+                            Box(Modifier.size(50.dp).background(AppPalette.Coral))
+                            Text(elapsed, fontSize = 16.sp, lineHeight = 20.sp, fontFamily = DisplayFont)
+                        }
+                        else -> Text(title, fontSize = 31.sp, lineHeight = 38.sp)
                     }
-                    elapsed != null -> {
-                        Box(Modifier.size(50.dp).background(AppPalette.Coral))
-                        Text(elapsed, fontSize = 16.sp, lineHeight = 20.sp, fontFamily = DisplayFont)
-                    }
-                    else -> Text(title, fontSize = 31.sp, lineHeight = 38.sp)
+                    hint?.let { Text(it, fontSize = 13.sp, lineHeight = 16.sp) }
                 }
-                hint?.let { Text(it, fontSize = 13.sp, lineHeight = 16.sp) }
             }
         }
     }
 }
 
-// アクアボタンのつや: 上半分の白い光沢と、下縁にたまる明るい反射。
-private fun Modifier.aquaGloss(strength: Float): Modifier = drawWithContent {
+// 左上の白いつや点（大小2つ）。ぷっくりしたゼリーの光の反射。
+private fun Modifier.aquaDots(): Modifier = drawWithContent {
     drawContent()
-    val inset = size.height * 0.07f
-    drawRoundRect(
-        brush = Brush.verticalGradient(
-            0f to Color.White.copy(alpha = 0.55f * strength),
-            1f to Color.White.copy(alpha = 0.06f * strength),
-            startY = inset,
-            endY = size.height * 0.52f,
-        ),
-        topLeft = Offset(size.width * 0.06f, inset),
-        size = Size(size.width * 0.88f, size.height * 0.45f),
-        cornerRadius = CornerRadius(size.height * 0.25f),
-    )
-    drawRoundRect(
-        brush = Brush.verticalGradient(
-            0f to Color.Transparent,
-            1f to Color.White.copy(alpha = 0.28f * strength),
-            startY = size.height * 0.62f,
-            endY = size.height,
-        ),
-        topLeft = Offset(size.width * 0.12f, size.height * 0.62f),
-        size = Size(size.width * 0.76f, size.height * 0.33f),
-        cornerRadius = CornerRadius(size.height * 0.2f),
-    )
+    val unit = size.height / 100f
+    val white = Color.White.copy(alpha = 0.85f)
+    rotate(-35f, pivot = Offset(size.height * 0.42f, size.height * 0.2f)) {
+        drawOval(white, Offset(size.height * 0.28f, size.height * 0.12f), Size(unit * 26f, unit * 15f))
+    }
+    drawCircle(white, radius = unit * 4.5f, center = Offset(size.height * 0.22f, size.height * 0.34f))
 }
 
 @Composable
