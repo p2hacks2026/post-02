@@ -54,7 +54,7 @@ class MainActivity : ComponentActivity() {
                     onDispose { window.clearFlags(FLAG_KEEP_SCREEN_ON) }
                 }
                 ConversationScreen(
-                    state, ::start, session::stop, session::updateNotificationSettings,
+                    state, ::start, session::stop, session::updateNotificationSettings, session::updateServerUrl,
                 )
             }
         }

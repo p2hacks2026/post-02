@@ -5,7 +5,7 @@
 ## Android での実行
 
 1. Android Studio で `Android` フォルダを開き、Android SDK 36.1・JDK 21 で `app` の `debug` ビルド。コマンドラインでは `./gradlew.bat :app:assembleDebug` で `app/build/outputs/apk/debug/app-debug.apk` を作成。対応端末は Android 8.0 以降。
-2. 開始ボタンの選択とマイクの使用許可。録音音声の送信先は[本番サーバー](https://communicationassistant.fly.dev)。会話画面に認識途中・確定済みの文字起こしを表示。通知を受け取る場合は、Android 13 以降で通知を許可。
+2. 開始ボタンの選択とマイクの使用許可。録音音声の送信先は既定で[本番サーバー](https://communicationassistant.fly.dev)。debug ビルドは設定画面の「接続先」で変更可能（[ローカルサーバーでのテスト手順](../LOCAL_TESTING.md)）。会話画面に認識途中・確定済みの文字起こしを表示。通知を受け取る場合は、Android 13 以降で通知を許可。
 3. 停止ボタンで、画面下部に終了確認を表示。「続ける」で録音に復帰。「終了する」で録音を停止し、集計後の振り返り画面で要約・通知・確定済みの文字起こしを確認。
 
 プロジェクトの移動後に `Could not set process working directory` が表示された場合は、Android Studio の **File → Open** で `settings.gradle.kts` のあるフォルダを開き直し、Gradle の同期後に再ビルド。
@@ -34,15 +34,13 @@ Speechmatics の話者識別子は端末内に保存。「自分の声を再登�
 - 発話割合の算出は、各話者の発話秒数を全話者の合計発話秒数で除算。合計の発話が10秒以上で、一人が70%以上を占めた場合に画面へ警告を表示。会話中の警告受信時は Android 通知も表示。同一話者の警告が続く間の Android 通知は1回のみ。
 - アプリの画面を離れるか、5分経過した時点で録音を終了。音声と結果の処理はサーバーのメモリ上。最終解析後に音声を破棄し、最後のアクセスから約5分でセッションの期限切れ。
 
-## ローカルサーバーの USB 疎通確認
+## ローカルサーバーでのテスト
 
-1. Windows PC の PowerShell で、リポジトリ直下から `npm --prefix backend ci` を実行。続いて `Android` フォルダから `.\start-speechmatics.ps1` を実行。既定ポートは `8765`。
-2. Android SDK Platform-Tools を用意し、USB デバッグを有効にした Android 実機を1台 USB 接続。ポート転送はスクリプトが自動設定し、USB のつなぎ直し後も自動復旧。
-3. 端末のブラウザーで `http://127.0.0.1:8765/health` を開き、応答を確認。環境変数 `PORT` を指定した場合は、そのポートを使用。
+手順は [LOCAL_TESTING.md](../LOCAL_TESTING.md) に記載。Windows では、`Android` フォルダから `.\start-speechmatics.ps1` を実行すると、サーバーの起動と USB のポート転送（`adb reverse`）をまとめて実行可能。
 
 ## 検証コマンド
 
 ```powershell
-node --test ../backend/server.test.mjs
+npm --prefix .. test
 ./gradlew.bat :app:assembleDebug :app:testDebugUnitTest :wear:assembleDebug
 ```

@@ -1,6 +1,18 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
+}
+
+// release は常に本番。debug の既定は local.properties の serverUrl で上書きできる（コミット対象外）。
+val productionServerUrl = "https://communicationassistant.fly.dev"
+val debugServerUrl = Properties().run {
+    rootProject.file("local.properties").takeIf { it.isFile }?.inputStream()?.use(::load)
+    getProperty("serverUrl")?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() } ?: productionServerUrl
+}
+require(Regex("""https?://[^\s"\\]+""").matches(debugServerUrl)) {
+    "local.properties の serverUrl は http:// または https:// で始まる URL を指定してください: $debugServerUrl"
 }
 
 android {
@@ -19,9 +31,13 @@ android {
         versionName = "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField("String", "SERVER_URL", "\"$productionServerUrl\"")
     }
 
     buildTypes {
+        debug {
+            buildConfigField("String", "SERVER_URL", "\"$debugServerUrl\"")
+        }
         release {
             optimization {
                 enable = false
@@ -38,6 +54,7 @@ android {
     }
 
     buildFeatures {
+        buildConfig = true
         compose = true
     }
 }

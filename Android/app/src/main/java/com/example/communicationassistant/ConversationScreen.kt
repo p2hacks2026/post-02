@@ -30,6 +30,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -59,7 +60,9 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -109,6 +112,7 @@ internal fun ConversationScreen(
     start: (Boolean) -> Unit,
     stop: () -> Unit,
     updateNotificationSettings: (NotificationSettings) -> Unit = {},
+    updateServerUrl: (String) -> String? = { null },
 ) {
     var selectedLogId by rememberSaveable { mutableStateOf<String?>(null) }
     var reviewedSessionId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -167,6 +171,8 @@ internal fun ConversationScreen(
                         onBack = { showSettings = false },
                         onVoiceRegistration = { showVoiceSheet = true },
                         onSettingsChange = updateNotificationSettings,
+                        serverUrl = state.serverUrl.takeIf { state.serverUrlEditable },
+                        onServerUrlChange = updateServerUrl,
                     )
                     ConversationPage.Review -> (currentReview ?: lastReview[0])?.let { review ->
                         key(review.result.id) {
@@ -529,7 +535,13 @@ private fun SettingsScreen(
     onBack: () -> Unit,
     onVoiceRegistration: () -> Unit,
     onSettingsChange: (NotificationSettings) -> Unit,
+    serverUrl: String? = null,
+    onServerUrlChange: (String) -> String? = { null },
 ) {
+    var editingServerUrl by rememberSaveable { mutableStateOf(false) }
+    if (editingServerUrl && serverUrl != null) {
+        ServerUrlDialog(serverUrl, onServerUrlChange, onDismiss = { editingServerUrl = false })
+    }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 520.dp).fillMaxSize().padding(top = 38.dp)) {
             ConversationHeader("設定", onBack, Modifier.padding(horizontal = 39.dp))
@@ -555,7 +567,11 @@ private fun SettingsScreen(
                 Spacer(Modifier.height(30.dp))
                 NotificationSettingsCard(settings, onSettingsChange)
                 Spacer(Modifier.height(29.dp))
-                SettingsCard {}
+                if (serverUrl != null) {
+                    ServerUrlCard(serverUrl, onClick = { editingServerUrl = true })
+                } else {
+                    SettingsCard {}
+                }
                 Spacer(Modifier.height(11.dp))
                 SettingsCard {}
                 Spacer(Modifier.height(11.dp))
@@ -564,6 +580,63 @@ private fun SettingsScreen(
             }
         }
     }
+}
+
+// debug ビルド専用。接続先（ローカルサーバーやトンネルの URL）を表示・変更する。
+@Composable
+private fun ServerUrlCard(serverUrl: String, onClick: () -> Unit) {
+    SettingsCard(onClick = onClick) {
+        Column(
+            Modifier.fillMaxSize().padding(start = 46.dp, end = 26.dp),
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Text("接続先", fontSize = 19.sp, fontFamily = DisplayFont)
+            Text(
+                serverUrl,
+                color = AppPalette.Navy.copy(alpha = 0.6f),
+                fontSize = 13.sp,
+                fontFamily = LabelFont,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ServerUrlDialog(serverUrl: String, onSave: (String) -> String?, onDismiss: () -> Unit) {
+    var input by rememberSaveable { mutableStateOf(serverUrl) }
+    var error by rememberSaveable { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("接続先") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { input = it; error = null },
+                    singleLine = true,
+                    isError = error != null,
+                    placeholder = { Text("http://127.0.0.1:8765") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    error ?: "空欄で保存すると既定（${DEFAULT_SERVER_URL}）に戻ります。",
+                    color = if (error != null) MaterialTheme.colorScheme.error else Color.Unspecified,
+                    fontSize = 13.sp,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                error = onSave(input)
+                if (error == null) onDismiss()
+            }) { Text("保存") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("キャンセル") } },
+    )
 }
 
 @Composable
