@@ -6,6 +6,7 @@ import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -378,7 +379,9 @@ private fun ConversationButton(
         label = "buttonDepth",
     )
     // 録音中はプルプルと小刻みに震えて、動いていることを伝える
-    val wobble = if (elapsed != null) {
+    var wobbleAngle = 0f
+    var wobbleSwell = 1f
+    if (elapsed != null) {
         val transition = rememberInfiniteTransition(label = "recordWobble")
         val angle by transition.animateFloat(
             initialValue = -WobbleDegrees,
@@ -392,14 +395,13 @@ private fun ConversationButton(
             animationSpec = infiniteRepeatable(tween(WobbleMillis * 2, easing = LinearOutSlowInEasing), RepeatMode.Reverse),
             label = "recordWobbleSwell",
         )
-        angle to swell
-    } else {
-        0f to 1f
+        wobbleAngle = angle
+        wobbleSwell = swell
     }
     val bounce = Modifier.graphicsLayer {
-        scaleX = pressScale * wobble.second
-        scaleY = pressScale * wobble.second
-        rotationZ = wobble.first
+        scaleX = pressScale * wobbleSwell
+        scaleY = pressScale * wobbleSwell
+        rotationZ = wobbleAngle
     }
 
     if (showStartSymbol) {
