@@ -31,7 +31,7 @@ class LiveAudioUploadTest {
         val durationSeconds = args.getString("durationSeconds")?.toIntOrNull() ?: 70
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val voiceProfile = context.getSharedPreferences("voice_profiles", Context.MODE_PRIVATE)
-            .getString(DEPLOYED_SERVER_URL, null)
+            .getString(DEFAULT_SERVER_URL, null)
         val sampleFile = File(context.cacheDir, "test_ja.pcm")
         val samplePcm = sampleFile.takeIf { it.isFile && it.length() >= 8_000 }?.readBytes()
 

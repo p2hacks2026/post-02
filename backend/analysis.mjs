@@ -6,6 +6,18 @@ const MIN_WARNING_SECONDS = 10;
 const WARNING_SHARE = 0.7;
 const TURN_GAP_SECONDS = 0.8;
 
+// summarize と同じ規則で、Speechmatics の話者ラベルを表示用の話者番号に対応付ける
+export function speakerNumber(rawSegments, label, selfLabel) {
+    if (selfLabel && label === selfLabel) return 0;
+    const seen = [];
+    for (const segment of [...rawSegments].sort((left, right) => left.start - right.start || left.end - right.end)) {
+        if (typeof segment?.speaker !== 'string' || segment.speaker === selfLabel) continue;
+        if (!seen.includes(segment.speaker)) seen.push(segment.speaker);
+    }
+    const index = seen.indexOf(label);
+    return index >= 0 ? index + 1 : seen.length + 1;
+}
+
 export function summarize(rawSegments, duration, selfLabel) {
     const labels = new Map();
     let nextSpeaker = 1;

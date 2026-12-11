@@ -30,6 +30,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -37,6 +38,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
@@ -59,14 +61,21 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.communicationassistant.palette.AppPalette
 import com.example.communicationassistant.palette.recordingTime
+import com.kyant.backdrop.backdrops.rememberCanvasBackdrop
+import com.kyant.backdrop.drawBackdrop
+import com.kyant.backdrop.shadow.InnerShadow
+import com.kyant.backdrop.shadow.Shadow
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.coroutines.delay
@@ -77,6 +86,9 @@ import kotlin.math.roundToInt
 internal val DisplayFont = FontFamily(Font(R.font.nikumaru))
 internal val LabelFont = FontFamily(Font(R.font.corporate_logo_medium, FontWeight.Medium))
 internal const val PressedScale = 0.95f
+private const val JellyDamping = 0.28f
+private const val JellySpreadX = 1.04f
+private const val JellySquashY = 0.92f
 internal val PanelShape = RoundedCornerShape(20.dp)
 private val EndingSheetShape = RoundedCornerShape(topStart = 40.dp, topEnd = 40.dp)
 private val ConversationDate = DateTimeFormatter.ofPattern("yyyy / MM / dd  HH:mm", Locale.ROOT)
@@ -109,6 +121,7 @@ internal fun ConversationScreen(
     start: (Boolean) -> Unit,
     stop: () -> Unit,
     updateNotificationSettings: (NotificationSettings) -> Unit = {},
+    updateServerUrl: (String) -> String? = { null },
 ) {
     var selectedLogId by rememberSaveable { mutableStateOf<String?>(null) }
     var reviewedSessionId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -167,6 +180,8 @@ internal fun ConversationScreen(
                         onBack = { showSettings = false },
                         onVoiceRegistration = { showVoiceSheet = true },
                         onSettingsChange = updateNotificationSettings,
+                        serverUrl = state.serverUrl.takeIf { state.serverUrlEditable },
+                        onServerUrlChange = updateServerUrl,
                     )
                     ConversationPage.Review -> (currentReview ?: lastReview[0])?.let { review ->
                         key(review.result.id) {
@@ -339,7 +354,7 @@ private fun ConversationHeader(title: String, onBack: () -> Unit, modifier: Modi
 }
 
 @Composable
-private fun ConversationButton(
+internal fun ConversationButton(
     title: String,
     hint: String?,
     onClick: () -> Unit,
@@ -351,49 +366,72 @@ private fun ConversationButton(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    // Figma: 押下で 0.18 秒の Bouncy な縮小（Smart animate）
-    val pressScale by animateFloatAsState(
-        targetValue = if (pressed) PressedScale else 1f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
-        label = "buttonPress",
-    )
-    val bounce = Modifier.graphicsLayer { scaleX = pressScale; scaleY = pressScale }
+    // リキッドグラス: 押すと少し潰れて横に広がり、離すとぷるんと戻る。
+    val jelly = spring<Float>(dampingRatio = JellyDamping, stiffness = Spring.StiffnessMediumLow)
+    val squashX by animateFloatAsState(if (pressed) JellySpreadX else 1f, jelly, label = "jellyX")
+    val squashY by animateFloatAsState(if (pressed) JellySquashY else 1f, jelly, label = "jellyY")
+    val shape = RoundedCornerShape(percent = 50)
+    val body = if (active) AppPalette.Peach else AppPalette.Coral
+    val content = if (active) AppPalette.Navy else AppPalette.Cream
+    // ガラスの下地もボタンと同じ単色にする。
+    val backdrop = rememberCanvasBackdrop { drawRect(body) }
 
-    if (showStartSymbol) {
-        Image(
-            painterResource(R.drawable.phone_start),
-            contentDescription = title,
-            modifier = modifier.then(bounce).fillMaxWidth().aspectRatio(384.4f / 138.4f)
-                .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick),
-        )
-        return
-    }
-
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        interactionSource = interaction,
-        color = if (active) AppPalette.Peach else AppPalette.Coral,
-        contentColor = if (active) AppPalette.Navy else AppPalette.Cream,
-        shape = RoundedCornerShape(75.dp),
-        shadowElevation = 4.dp,
-        modifier = modifier.then(bounce).fillMaxWidth().heightIn(min = 127.dp)
-            .semantics {
-                if (elapsed != null) contentDescription = title else liveRegion = LiveRegionMode.Polite
-            },
+    Box(
+        modifier = modifier.fillMaxWidth().heightIn(min = 127.dp)
+            .graphicsLayer { scaleX = squashX; scaleY = squashY },
+        contentAlignment = Alignment.Center,
     ) {
-        Column(
-            Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
-        ) {
-            if (elapsed != null) {
-                Box(Modifier.size(50.dp).background(AppPalette.Coral))
-                Text(elapsed, fontSize = 16.sp, lineHeight = 20.sp, fontFamily = DisplayFont)
-            } else {
-                Text(title, fontSize = 31.sp, lineHeight = 38.sp)
+        Box(
+            Modifier.matchParentSize()
+                .drawBackdrop(
+                    backdrop = backdrop,
+                    shape = { shape },
+                    effects = {},
+                    shadow = {
+                        Shadow(radius = 8.dp, offset = DpOffset(0.dp, 4.dp), color = Color.Black.copy(alpha = 0.22f))
+                    },
+                    innerShadow = { InnerShadow(radius = 8.dp, alpha = if (pressed) 1f else 0.4f) },
+                    onDrawSurface = {
+                        // 上半分のごく薄い光沢でガラスらしさを出す。
+                        drawRect(Brush.verticalGradient(0f to Color.White.copy(alpha = 0.18f), 0.5f to Color.Transparent))
+                    },
+                ),
+        )
+        Box(
+            Modifier.matchParentSize()
+                .clip(shape)
+                .clickable(
+                    interactionSource = interaction,
+                    indication = null,
+                    enabled = enabled,
+                    role = Role.Button,
+                    onClick = onClick,
+                )
+                .semantics {
+                    if (showStartSymbol || elapsed != null) contentDescription = title else liveRegion = LiveRegionMode.Polite
+                },
+        )
+        CompositionLocalProvider(LocalContentColor provides content) {
+            Column(
+                Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+            ) {
+                when {
+                    showStartSymbol -> Canvas(Modifier.size(width = 46.dp, height = 52.dp)) {
+                        val triangle = Path().apply {
+                            moveTo(0f, 0f); lineTo(size.width, size.height / 2f); lineTo(0f, size.height); close()
+                        }
+                        drawPath(triangle, AppPalette.Peach)
+                    }
+                    elapsed != null -> {
+                        Box(Modifier.size(50.dp).background(AppPalette.Coral))
+                        Text(elapsed, fontSize = 16.sp, lineHeight = 20.sp, fontFamily = DisplayFont)
+                    }
+                    else -> Text(title, fontSize = 31.sp, lineHeight = 38.sp)
+                }
+                hint?.let { Text(it, fontSize = 13.sp, lineHeight = 16.sp) }
             }
-            hint?.let { Text(it, fontSize = 13.sp, lineHeight = 16.sp) }
         }
     }
 }
@@ -410,6 +448,11 @@ private fun RecordingScreen(state: SessionUiState, onStop: () -> Unit) {
     }
 
     BackHandler { if (canStop) confirmStop = true }
+
+    if (!canStop) {
+        LoadingScreen()
+        return
+    }
 
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
@@ -443,6 +486,29 @@ private fun RecordingScreen(state: SessionUiState, onStop: () -> Unit) {
                 confirmStop = false
                 onStop()
             },
+        )
+    }
+}
+
+// Figma 読み込み画面（398:1046）。録音終了後の集計中は青灰色の全面に文言だけを出す。
+@Composable
+private fun LoadingScreen() {
+    Box(
+        Modifier.fillMaxSize().background(AppPalette.Loading).semantics { liveRegion = LiveRegionMode.Polite },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text("集計中", color = AppPalette.Cream, fontSize = 26.sp, lineHeight = 32.sp, fontFamily = DisplayFont)
+    }
+}
+
+// Figma 起動画面（325:668）。コーラル地にロゴを出し、0.3 秒のフェードでホームへ移る。
+@Composable
+internal fun LaunchScreen(modifier: Modifier = Modifier) {
+    Box(modifier.fillMaxSize().background(AppPalette.Coral), contentAlignment = Alignment.Center) {
+        Image(
+            painterResource(R.drawable.app_logo),
+            contentDescription = "muuun",
+            modifier = Modifier.padding(horizontal = 28.dp).fillMaxWidth().aspectRatio(3f),
         )
     }
 }
@@ -529,7 +595,13 @@ private fun SettingsScreen(
     onBack: () -> Unit,
     onVoiceRegistration: () -> Unit,
     onSettingsChange: (NotificationSettings) -> Unit,
+    serverUrl: String? = null,
+    onServerUrlChange: (String) -> String? = { null },
 ) {
+    var editingServerUrl by rememberSaveable { mutableStateOf(false) }
+    if (editingServerUrl && serverUrl != null) {
+        ServerUrlDialog(serverUrl, onServerUrlChange, onDismiss = { editingServerUrl = false })
+    }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 520.dp).fillMaxSize().padding(top = 38.dp)) {
             ConversationHeader("設定", onBack, Modifier.padding(horizontal = 39.dp))
@@ -555,7 +627,11 @@ private fun SettingsScreen(
                 Spacer(Modifier.height(30.dp))
                 NotificationSettingsCard(settings, onSettingsChange)
                 Spacer(Modifier.height(29.dp))
-                SettingsCard {}
+                if (serverUrl != null) {
+                    ServerUrlCard(serverUrl, onClick = { editingServerUrl = true })
+                } else {
+                    SettingsCard {}
+                }
                 Spacer(Modifier.height(11.dp))
                 SettingsCard {}
                 Spacer(Modifier.height(11.dp))
@@ -564,6 +640,63 @@ private fun SettingsScreen(
             }
         }
     }
+}
+
+// debug ビルド専用。接続先（ローカルサーバーやトンネルの URL）を表示・変更する。
+@Composable
+private fun ServerUrlCard(serverUrl: String, onClick: () -> Unit) {
+    SettingsCard(onClick = onClick) {
+        Column(
+            Modifier.fillMaxSize().padding(start = 46.dp, end = 26.dp),
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Text("接続先", fontSize = 19.sp, fontFamily = DisplayFont)
+            Text(
+                serverUrl,
+                color = AppPalette.Navy.copy(alpha = 0.6f),
+                fontSize = 13.sp,
+                fontFamily = LabelFont,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ServerUrlDialog(serverUrl: String, onSave: (String) -> String?, onDismiss: () -> Unit) {
+    var input by rememberSaveable { mutableStateOf(serverUrl) }
+    var error by rememberSaveable { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("接続先") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { input = it; error = null },
+                    singleLine = true,
+                    isError = error != null,
+                    placeholder = { Text("http://127.0.0.1:8765") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    error ?: "空欄で保存すると既定（${DEFAULT_SERVER_URL}）に戻ります。",
+                    color = if (error != null) MaterialTheme.colorScheme.error else Color.Unspecified,
+                    fontSize = 13.sp,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                error = onSave(input)
+                if (error == null) onDismiss()
+            }) { Text("保存") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("キャンセル") } },
+    )
 }
 
 @Composable
@@ -831,13 +964,8 @@ internal fun SpeechBalance(
 @Composable
 private fun TranscriptPanel(result: SessionResult?, live: Boolean = true) {
     val partial = result?.partialTranscript?.takeIf { live }
-    val transcript = remember(result?.segments, partial, result?.partialIsSelf) {
-        buildList {
-            result?.segments?.forEach { segment -> add("${speakerName(segment.speaker)}：${segment.text}") }
-            partial?.let {
-                add(if (result?.partialIsSelf == true) "自分：$it" else it)
-            }
-        }.joinToString("\n")
+    val transcript = remember(result?.segments, partial, result?.partialSpeaker, result?.partialContinues, result?.partialIsSelf) {
+        transcriptLines(result, includePartial = live).joinToString("\n")
     }
     if (!live && transcript.isEmpty()) return
 
@@ -883,6 +1011,26 @@ private fun TranscriptPanel(result: SessionResult?, live: Boolean = true) {
             }
         }
     }
+}
+
+/**
+ * 確定済みの発言を「話者：本文」の行にし、暫定の発言を続ける。
+ * 暫定は話者が確定していれば同じラベルを付け、確定済みの行の続きなら同じ行へ足す。
+ * 話者が未確定の間は「…」を付ける。
+ */
+internal fun transcriptLines(result: SessionResult?, includePartial: Boolean = true): List<String> {
+    if (result == null) return emptyList()
+    val segments = result.segments
+    val lines = segments.map { "${speakerName(it.speaker)}：${it.text}" }.toMutableList()
+    val partial = result.partialTranscript?.takeIf { includePartial && it.isNotEmpty() } ?: return lines
+    val speaker = result.partialSpeaker ?: if (result.partialIsSelf) 0 else null
+    val last = segments.lastOrNull()
+    if (result.partialContinues && last != null && (speaker == null || speaker == last.speaker)) {
+        lines[lines.lastIndex] = lines.last() + partial
+    } else {
+        lines += "${speaker?.let(::speakerName) ?: "…"}：$partial"
+    }
+    return lines
 }
 
 internal fun speakerName(id: Int) = if (id == 0) "自分" else "話者$id"

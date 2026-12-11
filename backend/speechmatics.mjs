@@ -152,9 +152,10 @@ export function openSpeechmatics(apiKey, callbacks, Socket = WebSocket, { enroll
                         .map(token => token.alternatives?.[0]?.speaker) ?? [];
                     const speaker = speakers[0];
                     const line = sentence.line;
-                    callbacks.partial(text && line && (!speaker || speaker === line.speaker)
-                        ? appendText(line.text, text) : text,
-                    speakers.every(label => label === speaker) ? speaker : undefined);
+                    // 確定済みの文は segments 側に載るため、暫定は未確定の続きだけを返す
+                    const continues = Boolean(text && line && (!speaker || speaker === line.speaker));
+                    const known = speakers.length && speakers.every(label => label === speaker) ? speaker : undefined;
+                    callbacks.partial(text, known ?? (continues ? line.speaker : undefined), continues);
                     break;
                 }
                 case 'AddTranscript': {

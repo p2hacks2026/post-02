@@ -31,7 +31,7 @@ class GlassHudTest {
     fun showsOnlyTheLatestThreeTranscriptLines() {
         val content = glassHudContent(SessionUiState(phase = Phase.Recording, voiceRegistered = true).withResult(result))
 
-        assertEquals(listOf("話者1：二つ目", "自分：三つ目", "途中"), content.transcript)
+        assertEquals(listOf("話者1：二つ目", "自分：三つ目", "…：途中"), content.transcript)
     }
 
     @Test

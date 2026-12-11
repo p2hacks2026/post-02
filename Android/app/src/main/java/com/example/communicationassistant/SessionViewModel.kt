@@ -51,6 +51,9 @@ internal data class SessionUiState(
     val recordingStartedAtMillis: Long? = null,
     val history: List<ConversationLog> = emptyList(),
     val notificationSettings: NotificationSettings = NotificationSettings(),
+    val serverUrl: String = DEFAULT_SERVER_URL,
+    /** debug ビルドだけ設定画面で接続先を変更できる。 */
+    val serverUrlEditable: Boolean = false,
 ) {
     /** 会話中に表示する通知。設定画面でオフにした種類は出さない（振り返りでは全件を表示）。 */
     val liveFeedback get() = feedback.filter(notificationSettings::allows)
@@ -87,10 +90,13 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
     private var serviceRunning = false
     private val voiceProfiles = application.getSharedPreferences("voice_profiles", Context.MODE_PRIVATE)
     private val settings = application.getSharedPreferences("settings", Context.MODE_PRIVATE)
+    private val serverUrls = ServerUrlStore(settings)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mutableState = MutableStateFlow(
         SessionUiState(
-            voiceRegistered = voiceProfiles.contains(DEPLOYED_SERVER_URL),
+            serverUrl = serverUrls.current,
+            serverUrlEditable = SERVER_URL_EDITABLE,
+            voiceRegistered = voiceProfiles.contains(serverUrls.current),
             notificationSettings = NotificationSettings(
                 enabled = settings.getBoolean(KEY_NOTIFICATIONS, true),
                 inappropriate = settings.getBoolean(KEY_INAPPROPRIATE, true),
@@ -137,6 +143,17 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
         mutableState.update { it.copy(notificationSettings = next) }
     }
 
+    /**
+     * 接続先を変更する（debug ビルドのみ）。空欄は既定に戻す。成功時は null、失敗時は表示用のメッセージを返す。
+     * 声の登録データは接続先ごとに保存しているため、登録状態も切り替える。
+     */
+    fun updateServerUrl(input: String): String? {
+        if (state.value.phase.busy) return "録音中は接続先を変更できません。"
+        val next = serverUrls.update(input) ?: return "http:// または https:// で始まる URL を入力してください。"
+        mutableState.update { it.copy(serverUrl = next, voiceRegistered = voiceProfiles.contains(next)) }
+        return null
+    }
+
     fun microphoneDenied() = mutableState.update {
         it.copy(error = "録音するにはマイクへのアクセスを許可してください。")
     }
@@ -153,8 +170,9 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
         )
         scope.launch {
             try {
-                val client = SessionClient()
-                val voiceProfile = if (enroll) null else voiceProfiles.getString(DEPLOYED_SERVER_URL, null)
+                val serverUrl = initial.serverUrl
+                val client = SessionClient(serverUrl)
+                val voiceProfile = if (enroll) null else voiceProfiles.getString(serverUrl, null)
                 val session = client.start(enroll, voiceProfile)
                 if (!stop.get()) {
                     val recordingStartedAtMillis = System.currentTimeMillis()
@@ -176,7 +194,7 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
                 if (result.status != "complete") error(result.error ?: "最終解析を完了できませんでした。")
                 if (enroll) {
                     val profile = checkNotNull(result.voiceProfile) { "声の登録データを取得できませんでした。" }
-                    voiceProfiles.edit().putString(DEPLOYED_SERVER_URL, profile).apply()
+                    voiceProfiles.edit().putString(serverUrl, profile).apply()
                 }
                 val completed = result
                 mutableState.update {

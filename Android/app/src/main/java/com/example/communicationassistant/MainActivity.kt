@@ -11,9 +11,21 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import kotlinx.coroutines.delay
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import com.example.communicationassistant.watchdata.WatchCommand
@@ -22,6 +34,7 @@ import com.example.communicationassistant.ui.theme.CommunicationAssistantTheme
 
 class MainActivity : ComponentActivity() {
     companion object {
+        private const val LAUNCH_SCREEN_MILLIS = 1500L
         /** 時計・グラスからの操作を受け付ける、表示中の操作画面。 */
         internal var active: MainActivity? = null
             private set
@@ -53,9 +66,19 @@ class MainActivity : ComponentActivity() {
                     if (recording) window.addFlags(FLAG_KEEP_SCREEN_ON)
                     onDispose { window.clearFlags(FLAG_KEEP_SCREEN_ON) }
                 }
-                ConversationScreen(
-                    state, ::start, session::stop, session::updateNotificationSettings,
-                )
+                var launching by rememberSaveable { mutableStateOf(true) }
+                LaunchedEffect(Unit) {
+                    delay(LAUNCH_SCREEN_MILLIS)
+                    launching = false
+                }
+                Box(Modifier.fillMaxSize()) {
+                    ConversationScreen(
+                        state, ::start, session::stop, session::updateNotificationSettings, session::updateServerUrl,
+                    )
+                    AnimatedVisibility(visible = launching, enter = EnterTransition.None, exit = fadeOut(tween(300))) {
+                        LaunchScreen()
+                    }
+                }
             }
         }
     }

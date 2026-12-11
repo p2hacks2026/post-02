@@ -7,8 +7,6 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal const val DEPLOYED_SERVER_URL = "https://communicationassistant.fly.dev"
-
 internal data class TranscriptSegment(val speaker: Int, val text: String)
 
 internal data class Speaker(val id: Int, val seconds: Double, val turns: Int, val share: Double)
@@ -28,6 +26,10 @@ internal data class SessionResult(
     val segments: List<TranscriptSegment> = emptyList(),
     val partialTranscript: String? = null,
     val partialIsSelf: Boolean = false,
+    /** 暫定の話者番号。話者が未確定の間は null。 */
+    val partialSpeaker: Int? = null,
+    /** 暫定が、確定済みの最後の行の続きであるか。 */
+    val partialContinues: Boolean = false,
     val aiAnswer: String? = null,
     /** `feedbackItems`。旧サーバーなど項目が無い応答では null。 */
     val feedbackItems: List<FeedbackItem>? = null,
@@ -35,7 +37,7 @@ internal data class SessionResult(
 
 internal class HttpStatusException(val code: Int, message: String) : IllegalStateException(message)
 
-internal class SessionClient(private val baseUrl: String = DEPLOYED_SERVER_URL) {
+internal class SessionClient(private val baseUrl: String = DEFAULT_SERVER_URL) {
     suspend fun start(enroll: Boolean, voiceProfile: String?) = request(
         "POST", "/sessions?mode=${if (enroll) "enroll" else "microphone"}",
         voiceProfile?.let { JSONObject().put("voiceProfile", JSONArray(it)).toString().toByteArray() },
@@ -118,6 +120,8 @@ internal class SessionClient(private val baseUrl: String = DEPLOYED_SERVER_URL) 
             }.orEmpty(),
             partialTranscript = json.optionalText("partialTranscript"),
             partialIsSelf = json.optBoolean("partialIsSelf"),
+            partialSpeaker = if (json.has("partialSpeaker") && !json.isNull("partialSpeaker")) json.optInt("partialSpeaker") else null,
+            partialContinues = json.optBoolean("partialContinues"),
             aiAnswer = json.optionalText("aiAnswer"),
             feedbackItems = json.optJSONArray("feedbackItems")?.let { entries ->
                 (0 until entries.length()).mapNotNull { index ->

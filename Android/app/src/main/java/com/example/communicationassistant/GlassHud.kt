@@ -125,10 +125,7 @@ internal fun glassHudContent(state: SessionUiState): GlassHudContent {
     }
 
     val result = state.result
-    val transcript = buildList {
-        result?.segments?.forEach { add("${speakerName(it.speaker)}：${it.text}") }
-        result?.partialTranscript?.let { add(if (result.partialIsSelf) "自分：$it" else it) }
-    }.takeLast(TRANSCRIPT_LINES).map { it.takeLast(TRANSCRIPT_LINE_CHARS) }
+    val transcript = transcriptLines(result).takeLast(TRANSCRIPT_LINES).map { it.takeLast(TRANSCRIPT_LINE_CHARS) }
     val conversation = result?.id.orEmpty()
     val cards = state.feedback.mapIndexedNotNull { index, item ->
         GlassCard("$conversation#$index", item).takeIf { state.notificationSettings.allows(item) }
@@ -335,14 +332,17 @@ private fun IdleLayer(
     }
 }
 
-/** スマホのホーム画面と同じ開始ボタン。押下で 0.18 秒の Bouncy な縮小。 */
+/** スマホのホーム画面と同じ開始ボタン。 */
 @Composable
 private fun StartButton(enabled: Boolean, onClick: () -> Unit) {
-    Image(
-        painterResource(R.drawable.phone_start),
-        contentDescription = "会話開始",
-        modifier = Modifier.width(220.dp).aspectRatio(384.4f / 138.4f)
-            .pressBounce(enabled = enabled, onClick = onClick),
+    ConversationButton(
+        title = "会話開始",
+        hint = null,
+        onClick = onClick,
+        enabled = enabled,
+        active = false,
+        showStartSymbol = true,
+        modifier = Modifier.width(220.dp),
     )
 }
 
