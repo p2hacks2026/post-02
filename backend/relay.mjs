@@ -88,6 +88,7 @@ const SYSTEM_PROMPT = `会話の文字起こしを読み、「今回の発言」
 一般の大学生が知らない可能性のある語や話題を解説する。
 - 専門用語・略語に限らず、固有名詞、人物、作品名、地名、出来事なども対象とする。
 - 個々の語は一般的でも、ニュースや時事、専門分野の特定の出来事が話題になっている場合は、その話題の概要を解説する（例:「イスラエルの総選挙」は、語は一般的だが話題として解説する）。
+- 同じ出来事に関わる人物・組織・話題は、別々に出さず1枚にまとめる（例:「ネタニヤフ」と「連立政権」は、話題「イスラエルの連立政権」の1枚で説明する）。
 - 話題は、話題名そのものが発言に出ていなくてもよい。「会話の要約」「ここまでの会話」「今回の発言」を合わせて、何の話題かが明らかに読み取れれば解説する（例:「ネタニヤフ」「連立」「議席」が出ていれば「イスラエルの総選挙」）。話題が「ここまでの会話」で始まっていても、未解説で今回の発言でも続いているなら解説し、line には今回の発言のうちその話題が続いている行を入れる。
 - target: 語は、文字起こしの誤りと思われる場合だけ正しい表記に直し、それ以外は発言中の表記のまま（下記「文字起こしの誤り」）。話題は、その話題を端的に表すタイトルを生成する。message: 意味、何者か、何の作品か、話題なら何が起きていて何が焦点かが分かる説明。
 - 大学生なら普通に知っている一般語・外来語・ビジネス用語（例: アプローチ、ポテンシャル）や、比喩として使われた語、数や量を言っただけの表現（例: 17種類）は、専門分野の用語に見えても解説しない。話題の中の固有の語（人名、理論名、専門用語）を優先する。
@@ -106,6 +107,8 @@ const SYSTEM_PROMPT = `会話の文字起こしを読み、「今回の発言」
 - 1候補につき1要素とし、2〜3件出す。target: 候補（例: キャラクター名）。message: 答えるときに使える特徴や根拠。
 - 好みを聞く質問でも、作品・人物・物事の知識が答えに必要なら対象とする（例:「ワンピースのキャラで誰が好き？」→ キャラクター名と特徴）。
 - 誘い、予定、近況など、知識がなくても本人が自分で判断して答えられる質問は対象外（例:「明日いっしょにご飯行かない？」）。
+- 感想や同意を求めるだけの問いかけも対象外（例:「難しくなかった？」「面白いよね？」）。
+- 質問の中に出てきた語そのものは候補にしない（例:「ノエルのいいところってどこ？」の候補に「ノエル」は出さず、ノエルの長所を候補にする）。
 - 本人がすでに答えている場合は出さない。
 
 ■ 失言（本人の行のみ）
@@ -689,6 +692,26 @@ function normalizeTerm(text) {
     return String(text ?? '').normalize('NFKC').replace(/\s+/g, '').toLowerCase();
 }
 
+/** 途中の文字起こしが、その語で終わっているか（語が言いかけの可能性がある）。 */
+function endsWithWord(text, word) {
+    const normalized = normalizeTerm(text);
+    const target = normalizeTerm(word);
+    return Boolean(normalized && target) && normalized.endsWith(target);
+}
+
+/** 2文字が同じ種類（カタカナ・漢字・英数字）か。語の続きかどうかの判断に使う。 */
+function sameScript(a = '', b = '') {
+    const kind = ch => /[\u30a0-\u30ff]/.test(ch) ? 'katakana' : /[\u4e00-\u9fff々]/.test(ch) ? 'kanji' : /[a-z0-9]/.test(ch) ? 'alnum' : 'other';
+    return kind(a) !== 'other' && kind(a) === kind(b);
+}
+
+/** 回答候補が、質問の発言に出てきた語そのものか（「ノエルのいいところ」に「ノエル」）。 */
+function inQuestion(raw, lines, target) {
+    const word = normalizeTerm(target);
+    const line = normalizeTerm(lines[Number(raw?.line) - 1]?.text);
+    return matchable(word) && line.includes(word);
+}
+
 /** 部分一致の照合に使える長さか（短すぎる語は、関係ない語に含まれてしまう）。英数字だけの語は3文字以上。 */
 function matchable(word) {
     return word.length >= (/^[\x00-\x7f]+$/.test(word) ? 3 : 2);
@@ -790,6 +813,7 @@ export class Relay {
         this.selfLines = [];             // 本人の確定した発言（照合用に正規化。本人が先に使った語を解説しないため）
         this.selfPartial = '';           // 本人の確定前の発言
         this.shownCandidates = new Map(); // 正規化した回答候補 → 出した時刻（同じ候補を続けて出さない）
+        this.heldTerms = new Set();      // 途中結果の末尾にあったため保留している用語解説
     }
 
     async start() {
@@ -804,7 +828,7 @@ export class Relay {
         this.summaryTimer = setInterval(() => { this.updateSummary(); }, this.config.summaryIntervalMs);
         this.summaryTimer.unref?.();
         this.worker = this.runWorker();
-        console.log(`Gemini 準備OK: ${this.config.model}`);
+        console.log(`判定 AI 準備OK: ${this.config.provider} ${this.config.model}`);
     }
 
     /** 送った発言への回答が出そろうのを待ってから、接続を閉じる。 */
@@ -886,6 +910,7 @@ export class Relay {
             if (this.selfLines.length > 200) this.selfLines.splice(0, this.selfLines.length - 200);
             this.selfPartial = '';
         }
+        this.releaseHeld(label, trimmed, true);
         this.noteHeard(role, trimmed);
         this.matchExplanations(label, role, trimmed);
         this.pending.push({ speaker: label, text: trimmed, role });
@@ -903,6 +928,7 @@ export class Relay {
         if (!this.accepting || this.retryBlocked || !raw || trimmed.length < EARLY_MIN_CHARS) return;
         const role = speakerRole(raw, this.config.selfIdentified);
         if (role === 'self') this.selfPartial = normalizeTerm(trimmed);
+        this.releaseHeld(speakerLabel(raw), trimmed, false);
         this.noteHeard(role, trimmed);
         // 解説キャッシュにある語は、AI を呼ばずにすぐ出す（本人が言った語は、知っている語として記録する）
         this.matchExplanations(speakerLabel(raw), role, trimmed);
@@ -924,7 +950,7 @@ export class Relay {
         const lines = [{ speaker: label, text: trimmed, role }];
         // 文が確定した後（superseded）は、回答候補は確定後の判定に任せる
         const accept = category => !controller.signal.aborted && EARLY_CATEGORIES.has(category) && (!run.superseded || category === '用語解説');
-        const cards = this.cardTracker(lines, accept);
+        const cards = this.cardTracker(lines, accept, { tail: trimmed, speaker: label, active: () => !controller.signal.aborted && this.earlyRuns.has(run) });
         Promise.resolve()
             .then(() => this.live.ask(`[1] ${label}: ${trimmed}`, this.history.slice(-RECENT_LINES), this.state.toPromptText(), item => {
                 if (!item || typeof item !== 'object' || !accept(item.category)) {
@@ -949,21 +975,33 @@ export class Relay {
      * onHead: target が届いた時点で保留中カードを出す。用語解説が解説キャッシュにあれば、その場で完成カードを出す。
      * onItem: 要素が完成したら、同じ id のカードを埋める。finish: 埋まらなかった保留中カードを消す。
      */
-    cardTracker(lines, accept = () => true) {
+    cardTracker(lines, accept = () => true, { tail = '', speaker = '', active = () => true } = {}) {
         const ids = new Map();      // 応答内の要素番号 → カード id
+        const held = new Map();     // 途中結果の末尾にあった語（言いかけかもしれない）。次の文字起こしで判断する
         const created = new Set();  // この判定で作った保留中カード
         const skipped = new Set();  // 出さないと決めた要素の番号（回答候補の上限を超えたもの）
         let candidates = 0;
         const release = id => {
             if (created.has(id) && this.cards.get(id)?.pending) this.removeCard(id);
         };
-        return {
-            onHead: head => {
+        const tracker = {
+            onHead: (head, { release: released = false } = {}) => {
                 const category = String(head?.category ?? '').trim();
                 const target = String(head?.target ?? '').trim();
                 if (!target || !EARLY_CATEGORIES.has(category) || !accept(category) || !matchesSpeaker(head, lines)) return;
+                // 途中結果の末尾にある語は、言いかけ（「ブラッククロー」）かもしれないので、次の文字起こしを見てから出す
+                if (!released && category === '用語解説' && endsWithWord(tail, target)) {
+                    const entry = { head, item: null, word: normalizeTerm(target), speaker, replay: () => replay(entry) };
+                    held.set(head.index, entry);
+                    this.heldTerms.add(entry);
+                    return;
+                }
                 const key = targetKey(category, target);
                 if (this.isRedundant(category, target)) return;
+                if (category === '回答候補' && inQuestion(head, lines, target)) {
+                    skipped.add(head.index);
+                    return;
+                }
                 if (category === '回答候補' && ++candidates > MAX_CANDIDATES_PER_RUN) {
                     skipped.add(head.index);
                     return;
@@ -986,6 +1024,11 @@ export class Relay {
             },
             onItem: item => {
                 if (item && typeof item === 'object' && skipped.has(item.index)) return null;
+                const waiting = item && typeof item === 'object' ? held.get(item.index) : undefined;
+                if (waiting) {
+                    waiting.item = item;
+                    return null;
+                }
                 const id = item && typeof item === 'object'
                     ? ids.get(item.index) ?? this.pendingCards.get(targetKey(item.category, item.target)) : undefined;
                 const delivered = this.deliver(item, lines, id);
@@ -998,6 +1041,31 @@ export class Relay {
             },
             finish: () => created.forEach(release),
         };
+        // 保留していた語を出すと決めたとき: 判定が続いていれば保留中カードから、終わっていれば完成カードを出す
+        const replay = entry => {
+            held.delete(entry.head.index);
+            if (!entry.item && !active()) return;
+            tracker.onHead(entry.head, { release: true });
+            if (entry.item) tracker.onItem(entry.item);
+        };
+        return tracker;
+    }
+
+    /**
+     * 末尾で保留していた語を、同じ話者の次の文字起こしで判断する。語の直後に同じ種類の文字（カタカナ・漢字・英数字）が続けば
+     * 言いかけだったとして捨て、別の文字が続くか文が確定したら出す。まだ末尾にあるうちは待つ。
+     */
+    releaseHeld(speaker, text, final) {
+        if (!this.heldTerms.size) return;
+        const normalized = normalizeTerm(text);
+        for (const entry of [...this.heldTerms]) {
+            if (entry.speaker !== speaker) continue;
+            const at = normalized.lastIndexOf(entry.word);
+            const next = at < 0 ? '' : normalized[at + entry.word.length] ?? '';
+            if (at >= 0 && !next && !final) continue;
+            this.heldTerms.delete(entry);
+            if (at >= 0 && !(next && sameScript(entry.word.at(-1), next))) entry.replay();
+        }
     }
 
     /**

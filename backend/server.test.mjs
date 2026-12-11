@@ -1061,3 +1061,32 @@ test('skips terms the user said first, paraphrases of explained terms, and repea
     await relay.stop();
     assert.deepEqual(shown, ['用語解説:カイ二乗検定', '回答候補:候補1', '回答候補:候補2', '回答候補:候補3', '回答候補:候補5']);
 });
+
+test('holds a term at the end of a partial transcript until the next text shows the word is complete', async t => {
+    t.mock.method(console, 'log', () => {});
+    const cards = [];
+    const liveChannel = streamingLiveChannel(async (text, options) => {
+        if (!options.partial) return [];
+        if (text.endsWith('ブラッククロー')) return [{ line: 1, category: '用語解説', target: 'ブラッククロー', message: '特定できない語。' }];
+        if (text.endsWith('ノエル')) return [
+            { line: 1, category: '用語解説', target: 'ノエル', message: '登場人物。' },
+            { line: 1, category: '回答候補', target: 'ノエル', message: '質問の語そのもの。' },
+        ];
+        return [];
+    });
+    const relay = new Relay({ apiKey: 'test-key', selfIdentified: true, liveChannel, onCard: card => cards.push(card), onAnswer() {} });
+    await relay.start();
+    relay.onPartial('S1', 'それでブラッククロー');
+    await waitUntil(() => liveChannel.calls.length === 1);
+    await pause(30);
+    assert.deepEqual(cards, [], '末尾の語は次の文字起こしを待つ');
+    relay.onPartial('S1', 'それでブラッククローバーの');   // 語が続いた: 言いかけだったので捨てる
+    await pause(600);
+    relay.onPartial('S1', 'それでブラッククローバーのノエル');
+    await waitUntil(() => liveChannel.calls.length >= 2);
+    await pause(30);
+    relay.onPartial('S1', 'それでブラッククローバーのノエルのいいところ');   // 別の文字が続いた: 出す
+    await pause(30);
+    await relay.stop();
+    assert.deepEqual(cards.filter(card => !card.pending).map(card => card.target), ['ノエル'], '質問の語そのものは回答候補にしない');
+});
