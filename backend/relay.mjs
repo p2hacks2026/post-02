@@ -597,6 +597,14 @@ class RealtimeChannel {
     async ask(text, recentLines = [], summaryText = '', onItem, { signal, partial = false, earlier = [], onHead } = {}) {
         const prompt = buildRealtimePrompt(text, recentLines, summaryText, this.config.selfIdentified, { partial, earlier });
         const abort = new AbortController();
+        const timing = { start: Date.now(), first: 0, heads: [] };   // LAG_LOG=1 のとき、判定の所要時間の内訳を出す
+        if (onHead) {
+            const handler = onHead;
+            onHead = head => {
+                timing.heads.push(Date.now() - timing.start);
+                handler(head);
+            };
+        }
         if (signal?.aborted) abort.abort();
         else signal?.addEventListener('abort', () => abort.abort(), { once: true });
         const stream = await this.ai.models.generateContentStream({
@@ -615,6 +623,7 @@ class RealtimeChannel {
             for await (const chunk of stream) {
                 const delta = chunk?.text ?? '';
                 if (!delta) continue;
+                timing.first ||= Date.now() - timing.start;
                 for (const raw of parser.feed(delta, onHead)) {
                     // line は Relay が話者の判定に、topic は通知済みの記録に使うため残す（onAnswer へ渡す前に外す）
                     const normalized = normalizeItem(raw);
@@ -627,6 +636,9 @@ class RealtimeChannel {
         })();
         try {
             await withTimeout(consume, REQUEST_TIMEOUT_MS, 'Gemini API から返事がありませんでした');
+            if (this.config.lagLog) {
+                console.log(`[判定時間] ${partial ? '途中' : '確定'} 最初の応答 ${timing.first}ms / target ${timing.heads.join(',') || '-'}ms / 完了 ${Date.now() - timing.start}ms / 入力 ${prompt.length}字`);
+            }
         } catch (error) {
             abort.abort();   // タイムアウト後に遅れて指摘が届かないよう、通信を打ち切る
             throw error;
