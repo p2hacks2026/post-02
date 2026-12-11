@@ -5,10 +5,6 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.Spring
@@ -46,6 +42,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
@@ -85,10 +82,9 @@ import kotlin.math.roundToInt
 
 private val DisplayFont = FontFamily(Font(R.font.nikumaru))
 private val LabelFont = FontFamily(Font(R.font.corporate_logo_medium, FontWeight.Medium))
-private const val PressedScale = 0.95f
-private const val WobbleDegrees = 0.8f
-private const val WobbleSwell = 1.015f
-private const val WobbleMillis = 110
+private const val JellyDamping = 0.28f
+private const val JellySpreadX = 1.05f
+private const val JellySquashY = 0.86f
 private val PanelShape = RoundedCornerShape(20.dp)
 private val EndingSheetShape = RoundedCornerShape(topStart = 40.dp, topEnd = 40.dp)
 private val ConversationDate = DateTimeFormatter.ofPattern("yyyy / MM / dd  HH:mm", Locale.ROOT)
@@ -366,93 +362,85 @@ private fun ConversationButton(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    // Figma: 押下で 0.18 秒の Bouncy な縮小（Smart animate）
-    val pressScale by animateFloatAsState(
-        targetValue = if (pressed) PressedScale else 1f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
-        label = "buttonPress",
-    )
-    // Figma 録音ボタン（155:20）: 押下で外側の影が消え、縁の内側に影が落ちる
-    val pressDepth by animateFloatAsState(
-        targetValue = if (pressed) 1f else 0f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
-        label = "buttonDepth",
-    )
-    // 録音中はプルプルと小刻みに震えて、動いていることを伝える
-    var wobbleAngle = 0f
-    var wobbleSwell = 1f
-    if (elapsed != null) {
-        val transition = rememberInfiniteTransition(label = "recordWobble")
-        val angle by transition.animateFloat(
-            initialValue = -WobbleDegrees,
-            targetValue = WobbleDegrees,
-            animationSpec = infiniteRepeatable(tween(WobbleMillis, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-            label = "recordWobbleAngle",
-        )
-        val swell by transition.animateFloat(
-            initialValue = 1f,
-            targetValue = WobbleSwell,
-            animationSpec = infiniteRepeatable(tween(WobbleMillis * 2, easing = LinearOutSlowInEasing), RepeatMode.Reverse),
-            label = "recordWobbleSwell",
-        )
-        wobbleAngle = angle
-        wobbleSwell = swell
-    }
-    val bounce = Modifier.graphicsLayer {
-        scaleX = pressScale * wobbleSwell
-        scaleY = pressScale * wobbleSwell
-        rotationZ = wobbleAngle
-    }
+    // アクアボタン風のゼリー: 押すと横に広がって縦に潰れ、離すとぷるぷると震えて戻る。
+    val jelly = spring(dampingRatio = JellyDamping, stiffness = Spring.StiffnessMediumLow)
+    val squashX by animateFloatAsState(if (pressed) JellySpreadX else 1f, jelly, label = "jellyX")
+    val squashY by animateFloatAsState(if (pressed) JellySquashY else 1f, jelly, label = "jellyY")
+    val gloss by animateFloatAsState(if (pressed) 0.55f else 1f, jelly, label = "jellyGloss")
+    val shape = RoundedCornerShape(75.dp)
+    val body = if (active) AppPalette.Peach else AppPalette.Coral
+    val content = if (active) AppPalette.Navy else AppPalette.Cream
 
-    if (showStartSymbol) {
-        Image(
-            painterResource(R.drawable.phone_start),
-            contentDescription = title,
-            modifier = modifier.then(bounce).fillMaxWidth().aspectRatio(384.4f / 138.4f)
-                .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick),
-        )
-        return
-    }
-
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        interactionSource = interaction,
-        color = if (active) AppPalette.Peach else AppPalette.Coral,
-        contentColor = if (active) AppPalette.Navy else AppPalette.Cream,
-        shape = RoundedCornerShape(75.dp),
-        shadowElevation = 4.dp * (1f - pressDepth),
-        modifier = modifier.then(bounce).fillMaxWidth().heightIn(min = 127.dp)
-            .drawWithContent {
-                drawContent()
-                if (pressDepth > 0f) {
-                    val edge = size.height * 0.28f
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            0f to Color.Black.copy(alpha = 0.22f * pressDepth),
-                            edge / size.height to Color.Transparent,
-                        ),
-                    )
-                }
-            }
+    Box(
+        modifier = modifier.fillMaxWidth().heightIn(min = 127.dp)
+            .graphicsLayer { scaleX = squashX; scaleY = squashY }
+            .shadow(8.dp, shape, ambientColor = body, spotColor = body)
+            .clip(shape)
+            .background(Brush.verticalGradient(listOf(lerp(body, Color.White, 0.18f), body, lerp(body, Color.Black, 0.10f))))
+            .aquaGloss(gloss)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick,
+            )
             .semantics {
-                if (elapsed != null) contentDescription = title else liveRegion = LiveRegionMode.Polite
+                if (showStartSymbol || elapsed != null) contentDescription = title else liveRegion = LiveRegionMode.Polite
             },
+        contentAlignment = Alignment.Center,
     ) {
-        Column(
-            Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
-        ) {
-            if (elapsed != null) {
-                Box(Modifier.size(50.dp).background(AppPalette.Coral))
-                Text(elapsed, fontSize = 16.sp, lineHeight = 20.sp, fontFamily = DisplayFont)
-            } else {
-                Text(title, fontSize = 31.sp, lineHeight = 38.sp)
+        CompositionLocalProvider(LocalContentColor provides content) {
+            Column(
+                Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+            ) {
+                when {
+                    showStartSymbol -> Canvas(Modifier.size(width = 46.dp, height = 52.dp)) {
+                        val triangle = Path().apply {
+                            moveTo(0f, 0f); lineTo(size.width, size.height / 2f); lineTo(0f, size.height); close()
+                        }
+                        drawPath(triangle, AppPalette.Peach)
+                    }
+                    elapsed != null -> {
+                        Box(Modifier.size(50.dp).background(AppPalette.Coral))
+                        Text(elapsed, fontSize = 16.sp, lineHeight = 20.sp, fontFamily = DisplayFont)
+                    }
+                    else -> Text(title, fontSize = 31.sp, lineHeight = 38.sp)
+                }
+                hint?.let { Text(it, fontSize = 13.sp, lineHeight = 16.sp) }
             }
-            hint?.let { Text(it, fontSize = 13.sp, lineHeight = 16.sp) }
         }
     }
+}
+
+// アクアボタンのつや: 上半分の白い光沢と、下縁にたまる明るい反射。
+private fun Modifier.aquaGloss(strength: Float): Modifier = drawWithContent {
+    drawContent()
+    val inset = size.height * 0.07f
+    drawRoundRect(
+        brush = Brush.verticalGradient(
+            0f to Color.White.copy(alpha = 0.55f * strength),
+            1f to Color.White.copy(alpha = 0.06f * strength),
+            startY = inset,
+            endY = size.height * 0.52f,
+        ),
+        topLeft = Offset(size.width * 0.06f, inset),
+        size = Size(size.width * 0.88f, size.height * 0.45f),
+        cornerRadius = CornerRadius(size.height * 0.25f),
+    )
+    drawRoundRect(
+        brush = Brush.verticalGradient(
+            0f to Color.Transparent,
+            1f to Color.White.copy(alpha = 0.28f * strength),
+            startY = size.height * 0.62f,
+            endY = size.height,
+        ),
+        topLeft = Offset(size.width * 0.12f, size.height * 0.62f),
+        size = Size(size.width * 0.76f, size.height * 0.33f),
+        cornerRadius = CornerRadius(size.height * 0.2f),
+    )
 }
 
 @Composable
