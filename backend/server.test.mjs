@@ -1126,3 +1126,31 @@ test('limits answer candidates for one question across the early and final judgm
     await relay.stop();
     assert.deepEqual(shown, ['アスタ', 'ユノ', 'ノエル']);
 });
+
+test('gives a partial judgment the confirmed lines that are still being judged or waiting', async t => {
+    t.mock.method(console, 'log', () => {});
+    const calls = [];
+    let release;
+    const blocked = new Promise(resolve => { release = resolve; });
+    const liveChannel = {
+        async connect() {},
+        async ask(text, recent, summary, onItem, options = {}) {
+            calls.push({ text, recent: [...recent], partial: Boolean(options.partial) });
+            if (!options.partial) await blocked;   // 確定した発言の判定が終わらないうちに、次の発言が届く
+            return [];
+        },
+        close() {},
+    };
+    const relay = new Relay({ apiKey: 'test-key', selfIdentified: true, liveChannel });
+    await relay.start();
+    relay.onLine('S1', 'ヨルシカって知ってる？');
+    await waitUntil(() => calls.length === 1);
+    relay.onLine('本人', '知ってるよ。');
+    relay.onPartial('S1', 'どんなところが好きなの');
+    await waitUntil(() => calls.some(call => call.partial));
+    const early = calls.find(call => call.partial);
+    assert.deepEqual(early.recent.slice(-2), ['S1: ヨルシカって知ってる？', '本人: 知ってるよ。']);
+    release();
+    await waitUntil(() => calls.filter(call => !call.partial).length === 2);   // 待っていた「知ってるよ」も判定してから止める
+    await relay.stop();
+});

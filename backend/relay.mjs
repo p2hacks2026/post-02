@@ -111,7 +111,7 @@ const SYSTEM_PROMPT = `会話の文字起こしを読み、「今回の発言」
 - 好みを聞く質問でも、作品・人物・物事の知識が答えに必要なら対象とする（例:「ワンピースのキャラで誰が好き？」→ キャラクター名と特徴）。
 - 誘い、予定、近況など、知識がなくても本人が自分で判断して答えられる質問は対象外（例:「明日いっしょにご飯行かない？」）。
 - 感想や同意を求めるだけの問いかけ、はい／いいえで答える経験や事実の確認も対象外（例:「難しくなかった？」「面白いよね？」「行ったことある？」「調べたことある？」「昨日の試合見た？」）。「ある／ない」「はい／いいえ」を候補にしない。
-- 確認の質問に本人が答えたあとの、好みや感想の中身を聞く続きの質問は対象にする（例:「ヨルシカって知ってる？」→ 本人「知ってるよ」→「どんなところが好き？」「どの曲が好き？」）。直前の行から何についての質問かを補い、その作品・人物・物事の魅力や特徴を、本人が選んで答えられる材料として候補にする。本人の好みを聞く質問だからといって対象外にしない。
+- 確認の質問に本人が答えたあとの、好みや感想の中身を聞く続きの質問は対象にする（例:「ヨルシカって知ってる？」→ 本人「知ってるよ」→「どんなところが好き？」「どの曲が好き？」、「京都って行ったことある？」→ 本人「修学旅行で行ったよ」→「どこがよかった？」）。経験・好みを聞く続きの質問（「どこがよかった？」「どの武器が好き？」「どこが好き？」）も、場所・作品・物事の具体的な魅力や見どころを候補にする。「感想を求めるだけ」には当たらない。直前の行から何についての質問かを補い、その作品・人物・物事の魅力や特徴を、本人が選んで答えられる材料として候補にする。本人の好みを聞く質問だからといって対象外にしない。
 - 質問の中に出てきた語そのものは候補にしない（例:「ノエルのいいところってどこ？」の候補に「ノエル」は出さず、ノエルの長所を候補にする）。ただし「AとBのどっち？」のように選択肢を挙げる質問では、正しい選択肢1件だけを候補にする。
 - 候補は、質問が尋ねている種類の答えにする（球種を聞かれたら球種、国を聞かれたら国）。質問の対象とは別の人物や、話題に出ただけの語を候補にしない（例:「山本由伸ってどんな球が武器？」に「大谷翔平」は出さない）。
 - 選択肢を挙げる質問で、どれが正しいか確実に分からない場合は出さない。
@@ -813,6 +813,7 @@ export class Relay {
         this.prefetch = prefetchChannel ?? (this.config.prefetch && !liveChannel ? new PrefetchChannel(this.config) : null);
         this.history = [];          // 判定済みの直近の発言（文脈として使う。RECENT_LINES 件まで）
         this.pending = [];          // まだ Gemini に送っていない発言 { speaker, text, role }
+        this.judging = [];          // 判定中（履歴にはまだ入っていない）の発言
         this.live = liveChannel ?? new RealtimeChannel(this.config);
         this.summary = summaryChannel ?? new SummaryChannel(this.config);
         this.state = new ConversationState();   // 会話の要約。判定はこの時点の内容を使い、更新を待たない
@@ -954,6 +955,15 @@ export class Relay {
     }
 
     /**
+     * 先行判定に添える直近の会話。判定が済んだ履歴に加え、判定中・順番待ちの確定済みの発言も含める
+     * （含めないと、「知ってる？」「知ってるよ」の直後の「どんなところが好き？」で、何の話か分からなくなる）。
+     */
+    earlyContext() {
+        const format = line => `${line.speaker}: ${line.text}`;
+        return [...this.history, ...this.judging.map(format), ...this.pending.map(format)].slice(-this.config.earlyRecentLines);
+    }
+
+    /**
      * 文の途中（暫定の文字起こし）を受け取るたびに呼ぶ。text は話し始めからの文全体。
      * 一定量増えたときだけ、用語解説と回答候補を先に判定する。要約や履歴には入れない。
      */
@@ -987,7 +997,7 @@ export class Relay {
         const accept = category => !controller.signal.aborted && EARLY_CATEGORIES.has(category) && (!run.superseded || category === '用語解説');
         const cards = this.cardTracker(lines, accept, { tail: trimmed, speaker: label, active: () => !controller.signal.aborted && this.earlyRuns.has(run) });
         Promise.resolve()
-            .then(() => this.live.ask(`[1] ${label}: ${trimmed}`, this.history.slice(-this.config.earlyRecentLines), this.state.toPromptText(), item => {
+            .then(() => this.live.ask(`[1] ${label}: ${trimmed}`, this.earlyContext(), this.state.toPromptText(), item => {
                 if (!item || typeof item !== 'object' || !accept(item.category)) {
                     cards.drop(item);
                     return;
@@ -1291,6 +1301,7 @@ export class Relay {
                 }
 
                 const lines = this.pending.splice(0);     // 待っている間にたまった発言は、まとめて送る
+                this.judging = lines;
                 const earlier = this.earlyItems.splice(0);   // 文の途中ですでに出した指摘
                 let attempt = 0;
                 let answer;
@@ -1320,6 +1331,7 @@ export class Relay {
                 }
 
                 if (!succeeded) {
+                    this.judging = [];
                     this.pending.unshift(...lines);
                     if (this.stopRequested) break;
                     this.retryBlocked = true;
@@ -1328,6 +1340,7 @@ export class Relay {
                 }
 
                 this.history.push(...lines.map(line => `${line.speaker}: ${line.text}`));
+                this.judging = [];
                 if (this.history.length > RECENT_LINES) this.history.splice(0, this.history.length - RECENT_LINES);
                 // ストリーミングで判定ごとに deliver 済みなら重複送りしない。
                 // onItem を呼ばない実装（テストのモック等）に備え、戻り値を後方互換で送る。
