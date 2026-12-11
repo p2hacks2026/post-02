@@ -1103,3 +1103,20 @@ test('shows a term the AI completed from a word cut off at the end of a partial 
     await relay.stop();
     assert.deepEqual(cards.map(card => `${card.target}:${card.pending ? '保留' : '完成'}`), ['ブラッククローバー:保留', 'ブラッククローバー:完成']);
 });
+
+test('limits answer candidates for one question across the early and final judgments', async t => {
+    t.mock.method(console, 'log', () => {});
+    const shown = [];
+    const liveChannel = streamingLiveChannel(async (text, options) => options.partial
+        ? [{ line: 1, category: '回答候補', target: 'アスタ', message: '主人公。' }, { line: 1, category: '回答候補', target: 'ユノ', message: 'ライバル。' }]
+        : [{ line: 1, category: '回答候補', target: 'ノエル', message: '王族。' }, { line: 1, category: '回答候補', target: 'ヤミ', message: '団長。' }]);
+    const relay = new Relay({ apiKey: 'test-key', selfIdentified: true, liveChannel, onAnswer: (_, item) => shown.push(item.target) });
+    await relay.start();
+    relay.onPartial('S1', 'ブラクロのキャラだと誰');
+    await waitUntil(() => shown.length === 2);
+    relay.onLine('S1', 'ブラクロのキャラだと誰が好き？');
+    await waitUntil(() => shown.length >= 3);
+    await pause(50);
+    await relay.stop();
+    assert.deepEqual(shown, ['アスタ', 'ユノ', 'ノエル']);
+});

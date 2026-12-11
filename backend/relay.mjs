@@ -32,7 +32,7 @@ const EARLY_MIN_GROWTH = 3;          // 前回の判定から、これだけ文�
 const EARLY_INTERVAL_MS = 500;       // 先行判定の最小間隔
 const EARLY_MAX_INFLIGHT = 2;        // 同じ文で同時に走らせる先行判定の上限（前の判定の完了を待たずに、新しく聞こえた語を判定する）
 const CANDIDATE_REPEAT_MS = 60_000;  // 同じ回答候補を、この時間内は再表示しない
-const MAX_CANDIDATES_PER_RUN = 3;    // 1回の判定で出す回答候補の上限
+const MAX_CANDIDATES_PER_RUN = 3;    // 1つの質問に出す回答候補の上限（先行判定と確定後の判定の合計）
 // 解説の先読み（話題から、これから出そうな語の解説を用意しておく）
 const PREFETCH_MAX_TERMS = 8;        // 1回の先読みで用意する語の上限
 const PREFETCH_CACHE_LIMIT = 40;     // 先読みした解説を保持する上限
@@ -91,7 +91,7 @@ const SYSTEM_PROMPT = `会話の文字起こしを読み、「今回の発言」
 - 同じ出来事に関わる人物・組織・話題は、別々に出さず1枚にまとめる（例:「ネタニヤフ」と「連立政権」は、話題「イスラエルの連立政権」の1枚で説明する）。
 - 話題は、話題名そのものが発言に出ていなくてもよい。「会話の要約」「ここまでの会話」「今回の発言」を合わせて、何の話題かが明らかに読み取れれば解説する（例:「ネタニヤフ」「連立」「議席」が出ていれば「イスラエルの総選挙」）。話題が「ここまでの会話」で始まっていても、未解説で今回の発言でも続いているなら解説し、line には今回の発言のうちその話題が続いている行を入れる。
 - target: 語は、文字起こしの誤りと思われる場合だけ正しい表記に直し、それ以外は発言中の表記のまま（下記「文字起こしの誤り」）。話題は、その話題を端的に表すタイトルを生成する。message: 意味、何者か、何の作品か、話題なら何が起きていて何が焦点かが分かる説明。
-- 大学生なら普通に知っている一般語・外来語・ビジネス用語（例: アプローチ、ポテンシャル）や、比喩として使われた語、数や量を言っただけの表現（例: 17種類）は、専門分野の用語に見えても解説しない。話題の中の固有の語（人名、理論名、専門用語）を優先する。
+- 大学生なら普通に知っている一般語・外来語・ビジネス用語（例: アプローチ、ポテンシャル、統計、アンケート、データ）や、比喩として使われた語、数や量を言っただけの表現（例: 17種類）は、専門分野の用語に見えても解説しない。話題の中の固有の語（人名、理論名、専門用語）を優先する。
 - 一度解説した語や話題（略称・表記揺れ・言い換えを含む）は再解説しない。解説済みかどうかは、会話の要約の【通知済み】を優先して判断する。
 - 本人が先に使った語や話題は、本人が知っているものとして扱う。
 
@@ -815,6 +815,8 @@ export class Relay {
         this.selfPartial = '';           // 本人の確定前の発言
         this.shownCandidates = new Map(); // 正規化した回答候補 → 出した時刻（同じ候補を続けて出さない）
         this.heldTerms = new Set();      // 途中結果の末尾にあったため保留している用語解説
+        this.utteranceCounts = new Map(); // 話者ごとの発言の通し番号
+        this.candidateCounts = new Map(); // 発言ごとに出した回答候補の数（同じ質問に MAX_CANDIDATES_PER_RUN 件まで）
     }
 
     async start() {
@@ -914,7 +916,10 @@ export class Relay {
         this.releaseHeld(label, trimmed, true);
         this.noteHeard(role, trimmed);
         this.matchExplanations(label, role, trimmed);
-        this.pending.push({ speaker: label, text: trimmed, role });
+        // 同じ発言の途中結果と確定は同じ番号にする（回答候補の件数を、先行判定と確定後の判定を合わせて数えるため）
+        const utterance = `${label}#${this.utteranceCounts.get(label) ?? 0}`;
+        this.utteranceCounts.set(label, (this.utteranceCounts.get(label) ?? 0) + 1);
+        this.pending.push({ speaker: label, text: trimmed, role, utterance });
         this.summaryQueue.push(`[#${++this.lineCount}] ${label}: ${trimmed}`);
         this.wake?.();
     }
@@ -948,7 +953,7 @@ export class Relay {
         early.sentLength = trimmed.length;
         early.sentAt = now;
         const label = speakerLabel(raw);
-        const lines = [{ speaker: label, text: trimmed, role }];
+        const lines = [{ speaker: label, text: trimmed, role, utterance: `${label}#${this.utteranceCounts.get(label) ?? 0}` }];
         // 文が確定した後（superseded）は、回答候補は確定後の判定に任せる
         const accept = category => !controller.signal.aborted && EARLY_CATEGORIES.has(category) && (!run.superseded || category === '用語解説');
         const cards = this.cardTracker(lines, accept, { tail: trimmed, speaker: label, active: () => !controller.signal.aborted && this.earlyRuns.has(run) });
@@ -981,7 +986,6 @@ export class Relay {
         const held = new Map();     // 途中結果の末尾にあった語（言いかけかもしれない）。次の文字起こしで判断する
         const created = new Set();  // この判定で作った保留中カード
         const skipped = new Set();  // 出さないと決めた要素の番号（回答候補の上限を超えたもの）
-        let candidates = 0;
         const release = id => {
             if (created.has(id) && this.cards.get(id)?.pending) this.removeCard(id);
         };
@@ -1004,7 +1008,10 @@ export class Relay {
                     skipped.add(head.index);
                     return;
                 }
-                if (category === '回答候補' && ++candidates > MAX_CANDIDATES_PER_RUN) {
+                const utterance = lines[Number(head.line) - 1]?.utterance ?? '';
+                const candidates = (this.candidateCounts.get(utterance) ?? 0) + 1;
+                if (category === '回答候補') this.candidateCounts.set(utterance, candidates);
+                if (category === '回答候補' && candidates > MAX_CANDIDATES_PER_RUN) {
                     skipped.add(head.index);
                     return;
                 }
