@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
-    BYTES_PER_SECOND, MAX_SECONDS, demoSegments, summarize, transcribe,
+    BYTES_PER_SECOND, MAX_SECONDS, demoSegments, speakerNumber, summarize, transcribe,
 } from './analysis.mjs';
 import { openSpeechmatics, probeSpeechmatics, SELF_LABEL } from './speechmatics.mjs';
 import { Relay, probeGemini } from './relay.mjs';
@@ -44,6 +44,8 @@ function readState(session) {
         realtime: Boolean(session.stream),
         partialTranscript: session.partialTranscript ?? '',
         partialIsSelf: session.partialIsSelf || undefined,
+        partialSpeaker: session.partialSpeaker,
+        partialContinues: session.partialContinues || undefined,
         voiceProfile: session.status === 'complete' ? session.voiceProfile : undefined,
         aiAnswer: session.aiAnswer ?? '',
         feedback: session.feedback ?? [],
@@ -102,13 +104,20 @@ export function createBackend({
     function startRealtime(session, identifiers) {
         const words = [];
         return streamAudio({
-            partial(text, speaker) {
+            partial(text, speaker, continuing) {
+                const selfLabel = identifiers ? SELF_LABEL : undefined;
                 session.partialTranscript = text;
                 session.partialIsSelf = Boolean(identifiers && speaker === SELF_LABEL);
+                // 話者が確定した暫定だけ番号を付け、確定済みの文が続いていれば同じ行に足す
+                session.partialSpeaker = text && speaker
+                    ? speakerNumber(words, speaker, selfLabel) : undefined;
+                session.partialContinues = Boolean(text && continuing);
             },
             final(segments, end, relayLines) {
                 session.partialTranscript = '';
                 session.partialIsSelf = false;
+                session.partialSpeaker = undefined;
+                session.partialContinues = false;
                 if (session.mode !== 'enroll') {
                     words.push(...segments);
                     session.analysis = summarize(words, session.bytes / BYTES_PER_SECOND, identifiers ? SELF_LABEL : undefined);
@@ -126,6 +135,8 @@ export function createBackend({
             async complete(voiceProfile) {
                 session.partialTranscript = '';
                 session.partialIsSelf = false;
+                session.partialSpeaker = undefined;
+                session.partialContinues = false;
                 session.voiceProfile = voiceProfile;
                 session.analyzedBytes = session.bytes;
 
@@ -145,6 +156,8 @@ export function createBackend({
             error(message) {
                 session.partialTranscript = '';
                 session.partialIsSelf = false;
+                session.partialSpeaker = undefined;
+                session.partialContinues = false;
                 session.error = message;
                 session.status = 'failed';
                 stopRelay(session.relay);

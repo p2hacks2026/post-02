@@ -579,7 +579,7 @@ test('streams partial and final Japanese transcripts to Android before recording
     assert.deepEqual(relayLines, []);
     const firstLine = (await request('GET', path)).data.segments[0];
     upstream.receive({ message: 'AddPartialTranscript', metadata: { transcript: '皆さん' } });
-    assert.equal((await request('GET', path)).data.partialTranscript, 'こんにちは皆さん');
+    { const partial = (await request('GET', path)).data; assert.equal(partial.partialTranscript, '皆さん'); assert.equal(partial.partialSpeaker, 1); assert.equal(partial.partialContinues, true); }
     upstream.receive({
         message: 'AddTranscript', metadata: { end_time: 0.5 },
         results: [word('S1', '皆さん', 0.375, 0.5)],

@@ -904,13 +904,8 @@ private fun SpeechBalance(
 @Composable
 private fun TranscriptPanel(result: SessionResult?, live: Boolean = true) {
     val partial = result?.partialTranscript?.takeIf { live }
-    val transcript = remember(result?.segments, partial, result?.partialIsSelf) {
-        buildList {
-            result?.segments?.forEach { segment -> add("${speakerName(segment.speaker)}：${segment.text}") }
-            partial?.let {
-                add(if (result?.partialIsSelf == true) "自分：$it" else it)
-            }
-        }.joinToString("\n")
+    val transcript = remember(result?.segments, partial, result?.partialSpeaker, result?.partialContinues, result?.partialIsSelf) {
+        transcriptLines(result, includePartial = live).joinToString("\n")
     }
     if (!live && transcript.isEmpty()) return
 
@@ -956,6 +951,26 @@ private fun TranscriptPanel(result: SessionResult?, live: Boolean = true) {
             }
         }
     }
+}
+
+/**
+ * 確定済みの発言を「話者：本文」の行にし、暫定の発言を続ける。
+ * 暫定は話者が確定していれば同じラベルを付け、確定済みの行の続きなら同じ行へ足す。
+ * 話者が未確定の間は「…」を付ける。
+ */
+internal fun transcriptLines(result: SessionResult?, includePartial: Boolean = true): List<String> {
+    if (result == null) return emptyList()
+    val segments = result.segments
+    val lines = segments.map { "${speakerName(it.speaker)}：${it.text}" }.toMutableList()
+    val partial = result.partialTranscript?.takeIf { includePartial && it.isNotEmpty() } ?: return lines
+    val speaker = result.partialSpeaker ?: if (result.partialIsSelf) 0 else null
+    val last = segments.lastOrNull()
+    if (result.partialContinues && last != null && (speaker == null || speaker == last.speaker)) {
+        lines[lines.lastIndex] = lines.last() + partial
+    } else {
+        lines += "${speaker?.let(::speakerName) ?: "…"}：$partial"
+    }
+    return lines
 }
 
 internal fun speakerName(id: Int) = if (id == 0) "自分" else "話者$id"
