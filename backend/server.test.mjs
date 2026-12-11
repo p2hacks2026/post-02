@@ -335,7 +335,7 @@ test('streams partial and final Japanese transcripts to Android before recording
         audio_format: { type: 'raw', encoding: 'pcm_s16le', sample_rate: 16000 },
         transcription_config: {
             language: 'ja', diarization: 'speaker', enable_partials: true, max_delay: 2,
-            speaker_diarization_config: { speaker_sensitivity: 0.7 },
+            speaker_diarization_config: { speaker_sensitivity: 0.8 },
         },
     });
     await request('PUT', `${path}/audio/0`, Buffer.alloc(BYTES_PER_SECOND));
@@ -353,7 +353,7 @@ test('streams partial and final Japanese transcripts to Android before recording
         message: 'AddTranscript', metadata: { end_time: 0.25 },
         results: [word('S1', 'こんにちは', 0, 0.25)],
     });
-    assert.deepEqual(relayLines, [{ speaker: 'S1', text: 'こんにちは' }]);
+    assert.deepEqual(relayLines, []);
     const firstLine = (await request('GET', path)).data.segments[0];
     upstream.receive({ message: 'AddPartialTranscript', metadata: { transcript: '皆さん' } });
     { const partial = (await request('GET', path)).data; assert.equal(partial.partialTranscript, '皆さん'); assert.equal(partial.partialSpeaker, 1); assert.equal(partial.partialContinues, true); }
@@ -361,10 +361,7 @@ test('streams partial and final Japanese transcripts to Android before recording
         message: 'AddTranscript', metadata: { end_time: 0.5 },
         results: [word('S1', '皆さん', 0.375, 0.5)],
     });
-    assert.deepEqual(relayLines, [
-        { speaker: 'S1', text: 'こんにちは' },
-        { speaker: 'S1', text: '皆さん' },
-    ]);
+    assert.deepEqual(relayLines, []);
     const continued = (await request('GET', path)).data;
     assert.deepEqual(continued.segments, [{ ...firstLine, text: 'こんにちは皆さん' }]);
     upstream.receive({
@@ -375,9 +372,9 @@ test('streams partial and final Japanese transcripts to Android before recording
             word('S2', '続けます', 1, 1.125),
         ],
     });
-    assert.deepEqual(relayLines.slice(2), [
+    assert.deepEqual(relayLines, [
+        { speaker: 'S1', text: 'こんにちは皆さん。' },
         { speaker: 'S2', text: 'はい。' },
-        { speaker: 'S2', text: '続けます' },
     ]);
     const confirmed = (await request('GET', path)).data;
     assert.equal(confirmed.status, 'recording');
