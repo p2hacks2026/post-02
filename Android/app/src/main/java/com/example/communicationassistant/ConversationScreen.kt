@@ -38,11 +38,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
@@ -68,16 +65,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.communicationassistant.palette.AppPalette
 import com.example.communicationassistant.palette.recordingTime
-import com.kyant.backdrop.backdrops.rememberCanvasBackdrop
-import com.kyant.backdrop.drawBackdrop
-import com.kyant.backdrop.shadow.InnerShadow
-import com.kyant.backdrop.shadow.Shadow
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.coroutines.delay
@@ -87,9 +79,7 @@ import kotlin.math.roundToInt
 
 private val DisplayFont = FontFamily(Font(R.font.nikumaru))
 private val LabelFont = FontFamily(Font(R.font.corporate_logo_medium, FontWeight.Medium))
-private const val JellyDamping = 0.28f
-private const val JellySpreadX = 1.04f
-private const val JellySquashY = 0.92f
+private const val PressedScale = 0.95f
 private val PanelShape = RoundedCornerShape(20.dp)
 private val EndingSheetShape = RoundedCornerShape(topStart = 40.dp, topEnd = 40.dp)
 private val ConversationDate = DateTimeFormatter.ofPattern("yyyy / MM / dd  HH:mm", Locale.ROOT)
@@ -367,72 +357,49 @@ private fun ConversationButton(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    // リキッドグラス: 押すと少し潰れて横に広がり、離すとぷるんと戻る。
-    val jelly = spring<Float>(dampingRatio = JellyDamping, stiffness = Spring.StiffnessMediumLow)
-    val squashX by animateFloatAsState(if (pressed) JellySpreadX else 1f, jelly, label = "jellyX")
-    val squashY by animateFloatAsState(if (pressed) JellySquashY else 1f, jelly, label = "jellyY")
-    val shape = RoundedCornerShape(percent = 50)
-    val body = if (active) AppPalette.Peach else AppPalette.Coral
-    val content = if (active) AppPalette.Navy else AppPalette.Cream
-    // ガラスの下地もボタンと同じ単色にする。
-    val backdrop = rememberCanvasBackdrop { drawRect(body) }
+    // Figma: 押下で 0.18 秒の Bouncy な縮小（Smart animate）
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed) PressedScale else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "buttonPress",
+    )
+    val bounce = Modifier.graphicsLayer { scaleX = pressScale; scaleY = pressScale }
 
-    Box(
-        modifier = modifier.fillMaxWidth().heightIn(min = 127.dp)
-            .graphicsLayer { scaleX = squashX; scaleY = squashY },
-        contentAlignment = Alignment.Center,
+    if (showStartSymbol) {
+        Image(
+            painterResource(R.drawable.phone_start),
+            contentDescription = title,
+            modifier = modifier.then(bounce).fillMaxWidth().aspectRatio(384.4f / 138.4f)
+                .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick),
+        )
+        return
+    }
+
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        interactionSource = interaction,
+        color = if (active) AppPalette.Peach else AppPalette.Coral,
+        contentColor = if (active) AppPalette.Navy else AppPalette.Cream,
+        shape = RoundedCornerShape(75.dp),
+        shadowElevation = 4.dp,
+        modifier = modifier.then(bounce).fillMaxWidth().heightIn(min = 127.dp)
+            .semantics {
+                if (elapsed != null) contentDescription = title else liveRegion = LiveRegionMode.Polite
+            },
     ) {
-        Box(
-            Modifier.matchParentSize()
-                .drawBackdrop(
-                    backdrop = backdrop,
-                    shape = { shape },
-                    effects = {},
-                    shadow = {
-                        Shadow(radius = 8.dp, offset = DpOffset(0.dp, 4.dp), color = Color.Black.copy(alpha = 0.22f))
-                    },
-                    innerShadow = { InnerShadow(radius = 8.dp, alpha = if (pressed) 1f else 0.4f) },
-                    onDrawSurface = {
-                        // 上半分のごく薄い光沢でガラスらしさを出す。
-                        drawRect(Brush.verticalGradient(0f to Color.White.copy(alpha = 0.18f), 0.5f to Color.Transparent))
-                    },
-                ),
-        )
-        Box(
-            Modifier.matchParentSize()
-                .clip(shape)
-                .clickable(
-                    interactionSource = interaction,
-                    indication = null,
-                    enabled = enabled,
-                    role = Role.Button,
-                    onClick = onClick,
-                )
-                .semantics {
-                    if (showStartSymbol || elapsed != null) contentDescription = title else liveRegion = LiveRegionMode.Polite
-                },
-        )
-        CompositionLocalProvider(LocalContentColor provides content) {
-            Column(
-                Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
-            ) {
-                when {
-                    showStartSymbol -> Canvas(Modifier.size(width = 46.dp, height = 52.dp)) {
-                        val triangle = Path().apply {
-                            moveTo(0f, 0f); lineTo(size.width, size.height / 2f); lineTo(0f, size.height); close()
-                        }
-                        drawPath(triangle, AppPalette.Peach)
-                    }
-                    elapsed != null -> {
-                        Box(Modifier.size(50.dp).background(AppPalette.Coral))
-                        Text(elapsed, fontSize = 16.sp, lineHeight = 20.sp, fontFamily = DisplayFont)
-                    }
-                    else -> Text(title, fontSize = 31.sp, lineHeight = 38.sp)
-                }
-                hint?.let { Text(it, fontSize = 13.sp, lineHeight = 16.sp) }
+        Column(
+            Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+        ) {
+            if (elapsed != null) {
+                Box(Modifier.size(50.dp).background(AppPalette.Coral))
+                Text(elapsed, fontSize = 16.sp, lineHeight = 20.sp, fontFamily = DisplayFont)
+            } else {
+                Text(title, fontSize = 31.sp, lineHeight = 38.sp)
             }
+            hint?.let { Text(it, fontSize = 13.sp, lineHeight = 16.sp) }
         }
     }
 }
