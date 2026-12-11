@@ -250,6 +250,7 @@ export function createBackend({
                     onAnswer(answer, structured) {
                         const item = String(answer ?? '').trim();
                         if (!item || item === 'なし') return;
+                        console.log(`   ★ Gemini 回答 [${session.id}]: ${item}`);
                         if (!session.feedback.includes(item)) {
                             session.feedback.push(item);
                             if (structured) session.feedbackItems.push(structured);
