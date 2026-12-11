@@ -461,6 +461,12 @@ test('describes Gemini as active only when both realtime API keys are configured
     assert.equal(getBackendMode({
         speechmaticsKey: undefined, geminiKey: 'gemini-key', openAIKey: undefined,
     }), 'デモのみ');
+    assert.equal(getBackendMode({
+        speechmaticsKey: 'speechmatics-key', geminiKey: 'openai-key', openAIKey: 'openai-key', judge: 'OpenAI',
+    }), 'Speechmatics Realtime / 判定AI OpenAI');
+    assert.equal(getBackendMode({
+        speechmaticsKey: 'speechmatics-key', geminiKey: undefined, openAIKey: undefined, judge: 'OpenAI',
+    }), 'Speechmatics Realtime (OpenAI無効)');
 });
 
 test('stops the Gemini relay when a microphone session finishes without audio', async t => {

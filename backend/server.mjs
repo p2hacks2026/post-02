@@ -20,9 +20,11 @@ class RequestError extends Error {
     }
 }
 
-export function getBackendMode({ speechmaticsKey, geminiKey, openAIKey }) {
+export function getBackendMode({ speechmaticsKey, geminiKey, openAIKey, judge = 'Gemini' }) {
     if (speechmaticsKey) {
-        return geminiKey ? 'Speechmatics Realtime / Gemini Live' : 'Speechmatics Realtime (Gemini無効)';
+        // judge は判定 AI の名前（LLM_PROVIDER=openai なら OpenAI）
+        const active = judge === 'Gemini' ? 'Gemini Live' : `判定AI ${judge}`;
+        return geminiKey ? `Speechmatics Realtime / ${active}` : `Speechmatics Realtime (${judge}無効)`;
     }
     return openAIKey ? 'OpenAI / デモ' : 'デモのみ';
 }
@@ -486,7 +488,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const analyzeAudio = apiKey ? pcm => transcribe(pcm, apiKey) : undefined;
     const streamAudio = speechmaticsKey
         ? (callbacks, options) => openSpeechmatics(speechmaticsKey, callbacks, WebSocket, options) : undefined;
-    const mode = getBackendMode({ speechmaticsKey, geminiKey, openAIKey: apiKey });
+    const mode = getBackendMode({
+        speechmaticsKey, geminiKey, openAIKey: apiKey, judge: useOpenAI() ? 'OpenAI' : 'Gemini',
+    });
     const checks = {
         checkSpeechmatics: () => probeSpeechmatics(speechmaticsKey, WebSocket),
         checkGemini: () => probeGemini(),
