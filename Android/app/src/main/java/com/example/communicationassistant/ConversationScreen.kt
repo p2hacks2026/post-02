@@ -5,6 +5,9 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.Spring
@@ -38,6 +41,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
@@ -80,6 +85,9 @@ import kotlin.math.roundToInt
 private val DisplayFont = FontFamily(Font(R.font.nikumaru))
 private val LabelFont = FontFamily(Font(R.font.corporate_logo_medium, FontWeight.Medium))
 private const val PressedScale = 0.95f
+private const val WobbleDegrees = 0.8f
+private const val WobbleSwell = 1.015f
+private const val WobbleMillis = 110
 private val PanelShape = RoundedCornerShape(20.dp)
 private val EndingSheetShape = RoundedCornerShape(topStart = 40.dp, topEnd = 40.dp)
 private val ConversationDate = DateTimeFormatter.ofPattern("yyyy / MM / dd  HH:mm", Locale.ROOT)
@@ -363,7 +371,36 @@ private fun ConversationButton(
         animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
         label = "buttonPress",
     )
-    val bounce = Modifier.graphicsLayer { scaleX = pressScale; scaleY = pressScale }
+    // Figma 録音ボタン（155:20）: 押下で外側の影が消え、縁の内側に影が落ちる
+    val pressDepth by animateFloatAsState(
+        targetValue = if (pressed) 1f else 0f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "buttonDepth",
+    )
+    // 録音中はプルプルと小刻みに震えて、動いていることを伝える
+    val wobble = if (elapsed != null) {
+        val transition = rememberInfiniteTransition(label = "recordWobble")
+        val angle by transition.animateFloat(
+            initialValue = -WobbleDegrees,
+            targetValue = WobbleDegrees,
+            animationSpec = infiniteRepeatable(tween(WobbleMillis, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+            label = "recordWobbleAngle",
+        )
+        val swell by transition.animateFloat(
+            initialValue = 1f,
+            targetValue = WobbleSwell,
+            animationSpec = infiniteRepeatable(tween(WobbleMillis * 2, easing = LinearOutSlowInEasing), RepeatMode.Reverse),
+            label = "recordWobbleSwell",
+        )
+        angle to swell
+    } else {
+        0f to 1f
+    }
+    val bounce = Modifier.graphicsLayer {
+        scaleX = pressScale * wobble.second
+        scaleY = pressScale * wobble.second
+        rotationZ = wobble.first
+    }
 
     if (showStartSymbol) {
         Image(
@@ -382,8 +419,20 @@ private fun ConversationButton(
         color = if (active) AppPalette.Peach else AppPalette.Coral,
         contentColor = if (active) AppPalette.Navy else AppPalette.Cream,
         shape = RoundedCornerShape(75.dp),
-        shadowElevation = 4.dp,
+        shadowElevation = 4.dp * (1f - pressDepth),
         modifier = modifier.then(bounce).fillMaxWidth().heightIn(min = 127.dp)
+            .drawWithContent {
+                drawContent()
+                if (pressDepth > 0f) {
+                    val edge = size.height * 0.28f
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            0f to Color.Black.copy(alpha = 0.22f * pressDepth),
+                            edge / size.height to Color.Transparent,
+                        ),
+                    )
+                }
+            }
             .semantics {
                 if (elapsed != null) contentDescription = title else liveRegion = LiveRegionMode.Polite
             },
@@ -417,6 +466,11 @@ private fun RecordingScreen(state: SessionUiState, onStop: () -> Unit) {
 
     BackHandler { if (canStop) confirmStop = true }
 
+    if (!canStop) {
+        LoadingScreen()
+        return
+    }
+
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
             Modifier.widthIn(max = 520.dp).fillMaxSize().padding(top = 38.dp),
@@ -449,6 +503,29 @@ private fun RecordingScreen(state: SessionUiState, onStop: () -> Unit) {
                 confirmStop = false
                 onStop()
             },
+        )
+    }
+}
+
+// Figma 読み込み画面（398:1046）。録音終了後の集計中は青灰色の全面に文言だけを出す。
+@Composable
+private fun LoadingScreen() {
+    Box(
+        Modifier.fillMaxSize().background(AppPalette.Loading).semantics { liveRegion = LiveRegionMode.Polite },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text("集計中", color = AppPalette.Cream, fontSize = 26.sp, lineHeight = 32.sp, fontFamily = DisplayFont)
+    }
+}
+
+// Figma 起動画面（325:668）。コーラル地にロゴを出し、0.3 秒のフェードでホームへ移る。
+@Composable
+internal fun LaunchScreen(modifier: Modifier = Modifier) {
+    Box(modifier.fillMaxSize().background(AppPalette.Coral), contentAlignment = Alignment.Center) {
+        Image(
+            painterResource(R.drawable.app_logo),
+            contentDescription = "muuun",
+            modifier = Modifier.padding(horizontal = 28.dp).fillMaxWidth().aspectRatio(3f),
         )
     }
 }
