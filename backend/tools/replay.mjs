@@ -38,6 +38,7 @@ const summary = values => {
     return `${sorted.length}件 中央値 ${pct(sorted, 0.5).toFixed(2)}s p90 ${pct(sorted, 0.9).toFixed(2)}s 1秒以内 ${(100 * within / (sorted.length || 1)).toFixed(0)}%`;
 };
 
+const candidateShown = []; // 回答候補: 質問の文末が途中結果に届いてから、最初の候補が出るまで
 const firstShown = [];   // 保留中を含め、カードが最初に画面に出るまで
 const completed = [];    // 本文が埋まるまで
 for (let run = 1; run <= repeat; run++) {
@@ -70,7 +71,8 @@ for (let run = 1; run <= repeat; run++) {
         for (let length = 0; length < text.length;) {
             length = Math.min(text.length, Math.max(length + 1, Math.round((Date.now() - started) / 1000 * cps)));
             const partial = text.slice(0, length);
-            heard.push({ at: Date.now(), text: partial, speaker });
+            // 本人の発言は起点にしない（本人が先に言った語を、相手の発言からの遅れとして数えない）
+            if (speaker !== '本人') heard.push({ at: Date.now(), text: partial, speaker, end: length === text.length });
             log('partial', { speaker, text: partial });
             relay.onPartial(speaker, partial);
             if (length < text.length) await sleep(partialMs);
@@ -88,7 +90,15 @@ for (let run = 1; run <= repeat; run++) {
         const key = normalize(card.target ?? '');
         const first = heard.find(entry => key && normalize(entry.text).includes(key));
         if (!first) {
-            console.log(`  ?  ${card.category}：${card.target}（文字起こしに見つからない: 回答候補や表記の訂正）`);
+            if (card.category === '回答候補') {
+                const end = heard.filter(entry => entry.end && entry.at <= card.first).at(-1);
+                if (end && !candidateShown.some(value => value.end === end)) {
+                    candidateShown.push({ end, lag: (card.first - end.at) / 1000 });
+                    console.log(`  ${((card.first - end.at) / 1000).toFixed(2).padStart(6)}s 表示（質問の文末から） 回答候補：${card.target}`);
+                }
+                continue;
+            }
+            console.log(`  ?  ${card.category}：${card.target}（文字起こしに見つからない: 表記の訂正など）`);
             continue;
         }
         const shown = (card.first - first.at) / 1000;
@@ -104,4 +114,4 @@ function normalize(text) {
 
 console.log(`\n表示（保留中を含む）: ${summary(firstShown)}`);
 console.log(`完成: ${summary(completed)}`);
-console.log('※ 回答候補は答えの語が発言に無いため、ここでは測らない（質問の発言からの遅れは --json のログで確認）');
+console.log(`回答候補（質問の文末から最初の1件）: ${summary(candidateShown.map(value => value.lag))}`);

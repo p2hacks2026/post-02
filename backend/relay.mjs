@@ -28,8 +28,11 @@ const MAX_SEND_ATTEMPTS = 3;
 // 文の途中（Speechmatics の暫定結果）で先行判定する条件。対象は用語解説と回答候補だけ
 const EARLY_CATEGORIES = new Set(['用語解説', '回答候補']);
 const EARLY_MIN_CHARS = 6;           // これより短い途中結果は判定しない
-const EARLY_MIN_GROWTH = 4;          // 前回の判定から、これだけ文字が増えたら再判定する
-const EARLY_INTERVAL_MS = 1_000;     // 先行判定の最小間隔
+const EARLY_MIN_GROWTH = 3;          // 前回の判定から、これだけ文字が増えたら再判定する
+const EARLY_INTERVAL_MS = 500;       // 先行判定の最小間隔
+const EARLY_MAX_INFLIGHT = 2;        // 同じ文で同時に走らせる先行判定の上限（前の判定の完了を待たずに、新しく聞こえた語を判定する）
+const CANDIDATE_REPEAT_MS = 60_000;  // 同じ回答候補を、この時間内は再表示しない
+const MAX_CANDIDATES_PER_RUN = 3;    // 1回の判定で出す回答候補の上限
 // 解説の先読み（話題から、これから出そうな語の解説を用意しておく）
 const PREFETCH_MAX_TERMS = 8;        // 1回の先読みで用意する語の上限
 const PREFETCH_CACHE_LIMIT = 40;     // 先読みした解説を保持する上限
@@ -111,14 +114,17 @@ const SYSTEM_PROMPT = `会話の文字起こしを読み、「今回の発言」
 - 好みや意見を穏やかに述べるだけの発言、軽いからかいやツッコミは対象外。
 
 ■ 敬語（本人の行のみ）
-目上や初対面だと分かる相手に対する、敬語の明らかな誤り、または不自然なため口の混在。相手との関係性が分からない場合や単なる言い間違いは対象外。
+目上（先輩、先生、上司、客など）や初対面だと分かる相手に対する、敬語の明らかな誤り、または不自然なため口の混在。
+- 明らかな誤りの例: 相手の動作に謙譲語を使う（「拝見されましたか」「伺われますか」「参られる」）、二重敬語（「おっしゃられる」）、尊敬語と謙譲語の取り違え（「申されました」）。
+- 関係性は、【場】、ここまでの会話、今回の発言の呼びかけ（「先輩」「先生」など）から読み取る。相手の動作に謙譲語を使うような文法上の誤りは、関係性が分からなくても指摘する。
+- 単なる言い間違いや、親しい相手へのため口は対象外。
 - target: 該当部分の原文の抜粋。message: 正しい言い方。
 
 【会話の要約の使い方】
 - 用語解説（語）: まず「今回の発言」の原文に出た語を、【語】にあるかどうかに関係なく直接判定する。要約は遅れて更新されるため、初めて出た語は【語】にまだ載っていない。【語】にないことを、解説しない理由にしない。【語】は、以前の発言で解説し損ねた語を拾うための補助として使う。
 - 用語解説（話題）: 【話題】の継続中の話題で、【通知済み】に解説がないものを候補にする。
 - 回答候補: 【質問】の未回答の質問を候補にする。今回の発言が「女の子のキャラの中だと？」のような省略された質問なら、【話題】と【質問】の質問文から何についての質問かを補って答えの候補を出す。
-- 失言・敬語: 要約を判定の根拠にしない。必ず「今回の発言」の原文で判定する。相手との関係性だけは【場】から読み取ってよい。【通知済み】で解消済みのもの・同じ問題は再指摘しない。
+- 失言・敬語: 要約を判定の根拠にしない。必ず「今回の発言」の原文で判定する。相手との関係性だけは【場】とここまでの会話から読み取ってよい（要約の更新を待たない）。【通知済み】で解消済みのもの・同じ問題は再指摘しない。
 - 要約はおおよその内容で、遅れている場合がある。要約と原文が食い違うときは原文を優先する。
 
 【途中の発言】
@@ -678,6 +684,16 @@ const PREFETCH_SCHEMA = {
     },
 };
 
+/** 語どうしの照合用に、表記の揺れ（全角・半角、空白、大文字・小文字）をそろえる。targetKey と同じ正規化。 */
+function normalizeTerm(text) {
+    return String(text ?? '').normalize('NFKC').replace(/\s+/g, '').toLowerCase();
+}
+
+/** 部分一致の照合に使える長さか（短すぎる語は、関係ない語に含まれてしまう）。英数字だけの語は3文字以上。 */
+function matchable(word) {
+    return word.length >= (/^[\x00-\x7f]+$/.test(word) ? 3 : 2);
+}
+
 /** 発言と語の照合用に、表記の揺れ（全角・半角、空白、大文字・小文字）をそろえる。 */
 function normalizeForMatch(text) {
     const normalized = String(text ?? '').normalize('NFKC').replace(/\s+/g, '').toLowerCase();
@@ -771,6 +787,9 @@ export class Relay {
         this.prefetchSignature = '';
         this.summaryCount = 0;
         this.heardLog = [];              // 相手の発言が届いた時刻と本文（遅れの測定用）
+        this.selfLines = [];             // 本人の確定した発言（照合用に正規化。本人が先に使った語を解説しないため）
+        this.selfPartial = '';           // 本人の確定前の発言
+        this.shownCandidates = new Map(); // 正規化した回答候補 → 出した時刻（同じ候補を続けて出さない）
     }
 
     async start() {
@@ -857,11 +876,16 @@ export class Relay {
         const trimmed = String(text ?? '').trim();
         if (!trimmed || !this.accepting) return;
         // 文が確定した。実行中の先行判定は止めず、遅れて届く用語解説だけ出す（回答候補は確定後の判定に任せる）
-        if (this.early.run) this.early.run.superseded = true;
+        this.earlyRuns.forEach(run => { run.superseded = true; });
         this.early.run = null;
         this.early.sentLength = 0;
         const label = speakerLabel(String(speaker ?? ''));
         const role = speakerRole(String(speaker ?? ''), this.config.selfIdentified);
+        if (role === 'self') {
+            this.selfLines.push(normalizeTerm(trimmed));
+            if (this.selfLines.length > 200) this.selfLines.splice(0, this.selfLines.length - 200);
+            this.selfPartial = '';
+        }
         this.noteHeard(role, trimmed);
         this.matchExplanations(label, role, trimmed);
         this.pending.push({ speaker: label, text: trimmed, role });
@@ -878,12 +902,14 @@ export class Relay {
         const raw = String(speaker ?? '');
         if (!this.accepting || this.retryBlocked || !raw || trimmed.length < EARLY_MIN_CHARS) return;
         const role = speakerRole(raw, this.config.selfIdentified);
+        if (role === 'self') this.selfPartial = normalizeTerm(trimmed);
         this.noteHeard(role, trimmed);
         // 解説キャッシュにある語は、AI を呼ばずにすぐ出す（本人が言った語は、知っている語として記録する）
         this.matchExplanations(speakerLabel(raw), role, trimmed);
         if (role !== 'other' && role !== 'any') return;   // 用語解説・回答候補は相手の行だけが対象
         const early = this.early;
-        if (early.run) return;
+        const inflight = [...this.earlyRuns].filter(run => !run.superseded).length;
+        if (inflight >= EARLY_MAX_INFLIGHT) return;
         if (trimmed.length < early.sentLength) early.sentLength = trimmed.length;   // 認識が修正されて短くなった
         const now = Date.now();
         if (trimmed.length - early.sentLength < EARLY_MIN_GROWTH || now - early.sentAt < EARLY_INTERVAL_MS) return;
@@ -926,6 +952,8 @@ export class Relay {
     cardTracker(lines, accept = () => true) {
         const ids = new Map();      // 応答内の要素番号 → カード id
         const created = new Set();  // この判定で作った保留中カード
+        const skipped = new Set();  // 出さないと決めた要素の番号（回答候補の上限を超えたもの）
+        let candidates = 0;
         const release = id => {
             if (created.has(id) && this.cards.get(id)?.pending) this.removeCard(id);
         };
@@ -935,7 +963,11 @@ export class Relay {
                 const target = String(head?.target ?? '').trim();
                 if (!target || !EARLY_CATEGORIES.has(category) || !accept(category) || !matchesSpeaker(head, lines)) return;
                 const key = targetKey(category, target);
-                if (category === '用語解説' && (this.deliveredTargets.has(key) || this.knownTerms.has(key))) return;
+                if (this.isRedundant(category, target)) return;
+                if (category === '回答候補' && ++candidates > MAX_CANDIDATES_PER_RUN) {
+                    skipped.add(head.index);
+                    return;
+                }
                 const existing = this.pendingCards.get(key);
                 if (existing) {
                     ids.set(head.index, existing);
@@ -953,6 +985,7 @@ export class Relay {
                 this.emitCard({ id, category, target, message: '', pending: true, heard: String(head.heard ?? '').trim() });
             },
             onItem: item => {
+                if (item && typeof item === 'object' && skipped.has(item.index)) return null;
                 const id = item && typeof item === 'object'
                     ? ids.get(item.index) ?? this.pendingCards.get(targetKey(item.category, item.target)) : undefined;
                 const delivered = this.deliver(item, lines, id);
@@ -965,6 +998,29 @@ export class Relay {
             },
             finish: () => created.forEach(release),
         };
+    }
+
+    /**
+     * 出さないカードか。用語解説は、本人が先に言った語と、既出の語を含む言い換え（「アンケートのカイ二乗検定」「ノエル・シルヴァ」と「ノエル」）。
+     * 回答候補は、少し前に出した同じ候補（別の質問の答えでも続けては出さない）。
+     */
+    isRedundant(category, target) {
+        const word = normalizeTerm(target);
+        if (!word) return false;
+        if (category === '用語解説') {
+            if (this.knownTerms.has(targetKey(category, target))) return true;
+            if (matchable(word) && (this.selfPartial.includes(word) || this.selfLines.some(line => line.includes(word)))) return true;
+            for (const key of this.deliveredTargets) {
+                if (!key.startsWith('用語解説:')) continue;
+                const old = key.slice('用語解説:'.length);
+                if (matchable(old) && matchable(word) && (word.includes(old) || old.includes(word))) return true;
+            }
+        }
+        if (category === '回答候補') {
+            const at = this.shownCandidates.get(word);
+            if (at !== undefined && Date.now() - at < CANDIDATE_REPEAT_MS) return true;
+        }
+        return false;
     }
 
     nextCardId() {
@@ -1089,6 +1145,8 @@ export class Relay {
         // 用語解説・失言・敬語は、同じ対象への言い回し違いの再指摘も出さない（回答候補は別の質問で同じ候補があり得るため除く）
         const target = structured?.target ? targetKey(structured.category, structured.target) : null;
         if (target && structured.category !== '回答候補' && this.deliveredTargets.has(target)) return null;
+        if (structured?.target && this.isRedundant(structured.category, structured.target)) return null;
+        if (structured?.category === '回答候補' && structured.target) this.shownCandidates.set(normalizeTerm(structured.target), Date.now());
         this.deliveredItems.add(key);
         if (target) this.deliveredTargets.add(target);
         // 要約の更新を待たずに通知済みとして記録する（要約の遅れによる重複指摘を防ぐ）

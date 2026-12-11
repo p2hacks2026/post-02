@@ -1040,3 +1040,24 @@ test('streams pending cards over SSE and returns them only to clients that ask f
     assert.deepEqual(await nextEvent(), { event: 'card', data: { id: 'c1', removed: true } });
     controller.abort();
 });
+
+test('skips terms the user said first, paraphrases of explained terms, and repeated or excess answer candidates', async t => {
+    t.mock.method(console, 'log', () => {});
+    const shown = [];
+    const responses = [
+        [{ line: 1, category: '用語解説', target: 'カイ二乗検定', message: '検定の一つ。' }],
+        [{ line: 1, category: '用語解説', target: 'アンケートのカイ二乗検定', message: '言い換え。' }, { line: 1, category: '用語解説', target: '量子コンピュータ', message: '量子の計算機。' }],
+        [1, 2, 3, 4].map(n => ({ line: 1, category: '回答候補', target: `候補${n}`, message: `理由${n}。` })),
+        [{ line: 1, category: '回答候補', target: '候補1', message: '別の理由。' }, { line: 1, category: '回答候補', target: '候補5', message: '理由5。' }],
+    ];
+    const liveChannel = streamingLiveChannel(async text => text.includes('本人') ? [] : responses.shift() ?? []);
+    const relay = new Relay({ apiKey: 'test-key', selfIdentified: true, liveChannel, onAnswer: (_, item) => shown.push(`${item.category}:${item.target}`) });
+    await relay.start();
+    for (const [speaker, text] of [['S1', '一'], ['本人', '量子コンピュータの記事を読んでる'], ['S1', '二'], ['S1', '三'], ['S1', '四']]) {
+        relay.onLine(speaker, text);
+        await waitUntil(() => relay.pending.length === 0 && liveChannel.calls.length > 0);
+        await pause(80);
+    }
+    await relay.stop();
+    assert.deepEqual(shown, ['用語解説:カイ二乗検定', '回答候補:候補1', '回答候補:候補2', '回答候補:候補3', '回答候補:候補5']);
+});
