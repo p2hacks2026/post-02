@@ -525,7 +525,9 @@ function readConfig(overrides = {}) {
         summaryModel: openai ? openAISummaryModel() : process.env.SUMMARY_MODEL || model,   // 要約 AI のモデル（未設定ならリアルタイム AI と同じ）
         apiVersion: process.env.LIVE_API_VERSION || 'v1beta',
         summaryIntervalMs: SUMMARY_INTERVAL_MS,
-        prefetch: process.env.PREFETCH !== '0',   // PREFETCH=0 で解説の先読みを止める
+        prefetch: process.env.PREFETCH !== '0',
+        // 先行判定に添える直近の発言数。少ないほど AI の最初の応答が速くなる（EARLY_RECENT_LINES で調整、既定は RECENT_LINES と同じ）
+        earlyRecentLines: Number(process.env.EARLY_RECENT_LINES) || RECENT_LINES,   // PREFETCH=0 で解説の先読みを止める
         lagLog: process.env.LAG_LOG === '1',      // LAG_LOG=1 で、語が聞こえてからカードが出るまでの秒数をログに出す
         selfIdentified: false,   // 本人の声が登録され、発言に「本人」ラベルが付くか
         ...overrides,
@@ -974,7 +976,7 @@ export class Relay {
         const accept = category => !controller.signal.aborted && EARLY_CATEGORIES.has(category) && (!run.superseded || category === '用語解説');
         const cards = this.cardTracker(lines, accept, { tail: trimmed, speaker: label, active: () => !controller.signal.aborted && this.earlyRuns.has(run) });
         Promise.resolve()
-            .then(() => this.live.ask(`[1] ${label}: ${trimmed}`, this.history.slice(-RECENT_LINES), this.state.toPromptText(), item => {
+            .then(() => this.live.ask(`[1] ${label}: ${trimmed}`, this.history.slice(-this.config.earlyRecentLines), this.state.toPromptText(), item => {
                 if (!item || typeof item !== 'object' || !accept(item.category)) {
                     cards.drop(item);
                     return;
