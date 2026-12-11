@@ -363,7 +363,7 @@ private fun ConversationButton(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     // アクアボタン風のゼリー: 押すと横に広がって縦に潰れ、離すとぷるぷると震えて戻る。
-    val jelly = spring(dampingRatio = JellyDamping, stiffness = Spring.StiffnessMediumLow)
+    val jelly = spring<Float>(dampingRatio = JellyDamping, stiffness = Spring.StiffnessMediumLow)
     val squashX by animateFloatAsState(if (pressed) JellySpreadX else 1f, jelly, label = "jellyX")
     val squashY by animateFloatAsState(if (pressed) JellySquashY else 1f, jelly, label = "jellyY")
     val gloss by animateFloatAsState(if (pressed) 0.55f else 1f, jelly, label = "jellyGloss")
