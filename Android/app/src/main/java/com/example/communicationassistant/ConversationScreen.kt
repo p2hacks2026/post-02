@@ -474,12 +474,10 @@ private fun EndConversationSheet(onContinue: () -> Unit, onFinish: () -> Unit) {
     ModalBottomSheet(
         onDismissRequest = { if (!closing) onContinue() },
         sheetState = sheetState,
-        sheetGesturesEnabled = false,
         shape = EndingSheetShape,
         containerColor = AppPalette.Navy,
         contentColor = AppPalette.Cream,
         scrimColor = Color.Black.copy(alpha = 0.25f),
-        properties = ModalBottomSheetProperties(shouldDismissOnClickOutside = false),
         dragHandle = null,
     ) {
         Column(
