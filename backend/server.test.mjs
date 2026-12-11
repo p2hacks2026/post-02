@@ -1090,3 +1090,16 @@ test('holds a term at the end of a partial transcript until the next text shows 
     await relay.stop();
     assert.deepEqual(cards.filter(card => !card.pending).map(card => card.target), ['ノエル'], '質問の語そのものは回答候補にしない');
 });
+
+test('shows a term the AI completed from a word cut off at the end of a partial transcript without waiting', async t => {
+    t.mock.method(console, 'log', () => {});
+    const cards = [];
+    const liveChannel = streamingLiveChannel(async (text, options) => options.partial
+        ? [{ line: 1, category: '用語解説', heard: 'ブラッククロー', target: 'ブラッククローバー', message: '魔法の漫画。' }] : []);
+    const relay = new Relay({ apiKey: 'test-key', selfIdentified: true, liveChannel, onCard: card => cards.push(card), onAnswer() {} });
+    await relay.start();
+    relay.onPartial('S1', 'それでブラッククロー');
+    await waitUntil(() => cards.some(card => !card.pending));
+    await relay.stop();
+    assert.deepEqual(cards.map(card => `${card.target}:${card.pending ? '保留' : '完成'}`), ['ブラッククローバー:保留', 'ブラッククローバー:完成']);
+});

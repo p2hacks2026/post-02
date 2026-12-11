@@ -133,6 +133,7 @@ const SYSTEM_PROMPT = `会話の文字起こしを読み、「今回の発言」
 【途中の発言】
 - 「今回の発言」の代わりに「途中の発言」が付くことがある。文はまだ続いており、文末までは届いていない。この場合は用語解説と回答候補だけを判定し、失言・敬語は出さない。
 - 途中でも、語として言い終わっている語（末尾の言いかけの数文字は無視してよい）や、質問として成立している発言は、文末を待たずにすぐ出す。続きを見てから出そうと保留しない。
+- 末尾で言いかけの語（例: ブラッククローバーの話題で「ブラッククロー」）は、話題や文脈から何の語か確信できるなら、完全な語に補って target に書き、heard に言いかけの表記を書いて、すぐ出す。確信できない言いかけは出さない（「特定できない」といった解説は書かない）。
 - 文末で意味が変わる可能性は考えなくてよい。変わった場合は文末の判定で追加される。
 - 「すでに出した指摘」が付くことがある。これは同じ発言の途中で出した指摘で、同じ内容は出さない。文末まで届いて意味が変わり、別の解説や答えが必要になった場合だけ追加で出す。
 
@@ -990,6 +991,7 @@ export class Relay {
                 const target = String(head?.target ?? '').trim();
                 if (!target || !EARLY_CATEGORIES.has(category) || !accept(category) || !matchesSpeaker(head, lines)) return;
                 // 途中結果の末尾にある語は、言いかけ（「ブラッククロー」）かもしれないので、次の文字起こしを見てから出す
+                // AI が言いかけを完全な語に補った（heard が末尾の言いかけ、target がその続き）ときは待たずに出す
                 if (!released && category === '用語解説' && endsWithWord(tail, target)) {
                     const entry = { head, item: null, word: normalizeTerm(target), speaker, replay: () => replay(entry) };
                     held.set(head.index, entry);
