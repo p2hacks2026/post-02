@@ -40,7 +40,15 @@ internal enum class FeedbackCategory(
  * `category` が未知の場合は null（見出しは汎用の「警告」）。
  * `target` は用語解説なら語や話題、回答候補なら候補、失言・敬語なら対象の発言の抜粋（#113）。
  */
-internal data class FeedbackItem(val category: FeedbackCategory?, val message: String, val target: String? = null) {
+internal data class FeedbackItem(
+    val category: FeedbackCategory?,
+    val message: String,
+    val target: String? = null,
+    /** サーバーが付けるカードの id（#144）。同じ id のカードは後から本文が埋まる。旧サーバーでは null。 */
+    val id: String? = null,
+    /** 本文の生成待ち。会話画面ではスケルトンを出し、通知・ウォッチ・グラスには渡さない。 */
+    val pending: Boolean = false,
+) {
     val group get() = category?.group ?: NotificationGroup.Warning
 
     /** カードの「[対象]: message」のうち対象部分。発言は「」で囲む。 */
@@ -75,6 +83,39 @@ internal fun parseFeedbackText(text: String): FeedbackItem {
 /** `feedbackItems` があればそれを使い、無ければ従来の `aiAnswer` / `feedback` から作る。 */
 internal fun SessionResult.feedbackEntries(): List<FeedbackItem> =
     feedbackItems ?: (listOfNotNull(aiAnswer) + feedback.orEmpty()).map(::parseFeedbackText)
+
+/**
+ * 受け取ったカードを表示中の一覧に重ねる。id のあるカードは同じ id のカードを置き換え（完成したカードを保留中には戻さない）、
+ * id の無いカード（旧サーバー・発話の偏り）は内容が同じものをまとめる。
+ * [complete] は保留中を含むすべてのカードがそろった一覧（SSE の state）で、そこに無い保留中カードは取り消されたものとして消す。
+ * [expired] は長く保留中のままで消したカードの id で、保留中のままなら再び出さない。
+ */
+internal fun mergeFeedback(
+    current: List<FeedbackItem>,
+    incoming: List<FeedbackItem>,
+    complete: Boolean = false,
+    expired: Set<String> = emptySet(),
+): List<FeedbackItem> {
+    val byId = incoming.filter { it.id != null }.associateBy { it.id }
+    val merged = current.mapNotNull { item ->
+        val id = item.id ?: return@mapNotNull item
+        val next = byId[id] ?: return@mapNotNull item.takeUnless { complete && it.pending }
+        if (next.pending && !item.pending) item else next
+    }.toMutableList()
+    val known = merged.mapNotNullTo(HashSet()) { it.id }
+    for (item in incoming) {
+        val id = item.id
+        when {
+            id == null -> if (item !in merged) merged += item
+            id in known || (item.pending && id in expired) -> Unit
+            else -> {
+                merged += item
+                known += id
+            }
+        }
+    }
+    return merged
+}
 
 /** 設定画面の通知のオン・オフ。全体がオフなら会話中の通知を出さない。 */
 internal data class NotificationSettings(
