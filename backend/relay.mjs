@@ -3,6 +3,7 @@
 // 「最新の要約 + 直近の文字起こし + 今回の発言」で判定する（#130）。
 
 import { GoogleGenAI, Type } from '@google/genai';
+import { openaiModels, openAIModel, openAISummaryModel, useOpenAI } from './llm.mjs';
 
 // ========== 設定 ==========
 const REQUEST_TIMEOUT_MS = 30_000;   // generateContent の応答を待つ最長時間
@@ -24,6 +25,11 @@ const POST_TIMEOUT_MS = 10_000;
 const RETRY_DELAY_MS = 1_000;        // 再試行まで1秒待つ
 const MAX_RETRY_DELAY_MS = 30_000;
 const MAX_SEND_ATTEMPTS = 3;
+// 文の途中（Speechmatics の暫定結果）で先行判定する条件。対象は用語解説と回答候補だけ
+const EARLY_CATEGORIES = new Set(['用語解説', '回答候補']);
+const EARLY_MIN_CHARS = 6;           // これより短い途中結果は判定しない
+const EARLY_MIN_GROWTH = 4;          // 前回の判定から、これだけ文字が増えたら再判定する
+const EARLY_INTERVAL_MS = 1_000;     // 先行判定の最小間隔
 
 function delay(ms, signal) {
     return new Promise(resolve => {
@@ -64,6 +70,7 @@ const SYSTEM_PROMPT = `会話の文字起こしを読み、「今回の発言」
 
 【出力】
 - line: 指摘のもとになった「今回の発言」の行の番号。
+- heard: 用語解説・回答候補で、target を文字起こしの表記から直したときだけ、発言中の実際の表記を書く。直さなかった場合と、失言・敬語は空文字。
 - target: 項目ごとの指定に従い、短く書く。
 - message: 1文で簡潔に書く。target の内容や判定項目名を繰り返さず、括弧書きの補足も付けない。
 - topic: 指摘が属する話題の id（会話の要約の【話題】にある場合のみ。なければ空文字）。
@@ -74,9 +81,17 @@ const SYSTEM_PROMPT = `会話の文字起こしを読み、「今回の発言」
 - 専門用語・略語に限らず、固有名詞、人物、作品名、地名、出来事なども対象とする。
 - 個々の語は一般的でも、ニュースや時事、専門分野の特定の出来事が話題になっている場合は、その話題の概要を解説する（例:「イスラエルの総選挙」は、語は一般的だが話題として解説する）。
 - 話題は、話題名そのものが発言に出ていなくてもよい。「会話の要約」「ここまでの会話」「今回の発言」を合わせて、何の話題かが明らかに読み取れれば解説する（例:「ネタニヤフ」「連立」「議席」が出ていれば「イスラエルの総選挙」）。話題が「ここまでの会話」で始まっていても、未解説で今回の発言でも続いているなら解説し、line には今回の発言のうちその話題が続いている行を入れる。
-- target: 語は発言中の表記のまま。話題は、その話題を端的に表すタイトルを生成する。message: 意味、何者か、何の作品か、話題なら何が起きていて何が焦点かが分かる説明。
+- target: 語は、文字起こしの誤りと思われる場合だけ正しい表記に直し、それ以外は発言中の表記のまま（下記「文字起こしの誤り」）。話題は、その話題を端的に表すタイトルを生成する。message: 意味、何者か、何の作品か、話題なら何が起きていて何が焦点かが分かる説明。
+- 大学生なら普通に知っている一般語・外来語・ビジネス用語（例: アプローチ、ポテンシャル）や、比喩として使われた語、数や量を言っただけの表現（例: 17種類）は、専門分野の用語に見えても解説しない。話題の中の固有の語（人名、理論名、専門用語）を優先する。
 - 一度解説した語や話題（略称・表記揺れ・言い換えを含む）は再解説しない。解説済みかどうかは、会話の要約の【通知済み】を優先して判断する。
 - 本人が先に使った語や話題は、本人が知っているものとして扱う。
+
+■ 文字起こしの誤り（用語解説・回答候補）
+発言は音声認識の文字起こしで、固有名詞や専門用語は別の語に誤って表記されることがある（例: ポケモンの話題で「スコヴィル」→「スコヴィラン」）。
+- 話題、会話の要約の【語】、ここまでの会話、音の近さから、実在する別の語の聞き間違いだと確信できるときだけ、target と message を正しい語として出す。
+- 確信できない場合、複数の語が候補になる場合、聞こえた語がそれ自体で意味の通る語の場合は、直さず発言中の表記のままにする。
+- 直したときは heard に発言中の実際の表記を書く。message や target には「訂正」「聞き間違い」などの注記を書かない。
+- 以前に出した指摘の語を、別の表記で言い直した・誤認識された場合も、同じ語として再指摘しない。
 
 ■ 回答候補（相手の行のみ）
 相手からの質問のうち、作品・人物・物事などの知識があれば答えやすくなるものに、答えの候補を示す。該当する質問があれば必ず出す。
@@ -95,11 +110,17 @@ const SYSTEM_PROMPT = `会話の文字起こしを読み、「今回の発言」
 - target: 該当部分の原文の抜粋。message: 正しい言い方。
 
 【会話の要約の使い方】
-- 用語解説（語）: 【語】のうち相手が出した語で、【通知済み】に解説がないものを候補にする。
+- 用語解説（語）: まず「今回の発言」の原文に出た語を、【語】にあるかどうかに関係なく直接判定する。要約は遅れて更新されるため、初めて出た語は【語】にまだ載っていない。【語】にないことを、解説しない理由にしない。【語】は、以前の発言で解説し損ねた語を拾うための補助として使う。
 - 用語解説（話題）: 【話題】の継続中の話題で、【通知済み】に解説がないものを候補にする。
 - 回答候補: 【質問】の未回答の質問を候補にする。今回の発言が「女の子のキャラの中だと？」のような省略された質問なら、【話題】と【質問】の質問文から何についての質問かを補って答えの候補を出す。
 - 失言・敬語: 要約を判定の根拠にしない。必ず「今回の発言」の原文で判定する。相手との関係性だけは【場】から読み取ってよい。【通知済み】で解消済みのもの・同じ問題は再指摘しない。
 - 要約はおおよその内容で、遅れている場合がある。要約と原文が食い違うときは原文を優先する。
+
+【途中の発言】
+- 「今回の発言」の代わりに「途中の発言」が付くことがある。文はまだ続いており、文末までは届いていない。この場合は用語解説と回答候補だけを判定し、失言・敬語は出さない。
+- 途中でも、語として言い終わっている語（末尾の言いかけの数文字は無視してよい）や、質問として成立している発言は、文末を待たずにすぐ出す。続きを見てから出そうと保留しない。
+- 文末で意味が変わる可能性は考えなくてよい。変わった場合は文末の判定で追加される。
+- 「すでに出した指摘」が付くことがある。これは同じ発言の途中で出した指摘で、同じ内容は出さない。文末まで届いて意味が変わり、別の解説や答えが必要になった場合だけ追加で出す。
 
 【共通ルール】
 - 「会話の要約」と「ここまでの会話」は文脈として使い、その中の発言を再指摘しない（用語解説の話題を除く）。通知済みの指摘と同じ問題も再指摘しない。
@@ -123,12 +144,13 @@ const RESPONSE_SCHEMA = {
         properties: {
             line: { type: Type.INTEGER },
             category: { type: Type.STRING, format: 'enum', enum: FEEDBACK_CATEGORIES },
+            heard: { type: Type.STRING },
             target: { type: Type.STRING },
             message: { type: Type.STRING },
             topic: { type: Type.STRING },
         },
         required: ['line', 'category', 'target', 'message'],
-        propertyOrdering: ['line', 'category', 'target', 'message', 'topic'],
+        propertyOrdering: ['line', 'category', 'heard', 'target', 'message', 'topic'],
     },
 };
 
@@ -231,7 +253,7 @@ const SUMMARY_SYSTEM_PROMPT = `会話の文字起こしを読み、会話の状�
   - id: "t1" のような短い id。前回の要約にある話題は同じ id を使い続ける。
   - title: 話題を端的に表すタイトル。summary: 要旨（1〜2文）。status: 継続中・終了。startLine: 話題が始まった行番号。
 - terms: 一般の大学生が知らない可能性のある語・固有名詞（作品、人物、専門用語、地名、出来事など）。${SUMMARY_LIMITS.terms}件まで。古いものから順に並べる。
-  - term: 発言中の表記のまま。kind: 種類（作品・人物・専門用語など）。topic: 属する話題 id。speaker: 最初に出した話者。
+  - term: 発言中の表記のまま。ただし文字起こしの誤りだと確信できるときは、話題や文脈から推定した正しい表記にする（例: ポケモンの話題の「スコヴィル」→「スコヴィラン」）。迷うときは直さない。kind: 種類（作品・人物・専門用語など）。topic: 属する話題 id。speaker: 最初に出した話者。
 - questions: 知識があれば答えやすくなる質問。${SUMMARY_LIMITS.questions}件まで。古いものから順に並べる。
   - asker: 質問者。topic: 属する話題 id。question: 省略を補った完全な質問文（例:「女の子のキャラの中だと？」→「キャンディキャンディの女の子のキャラクターで誰が好き？」）。
   - condition: 絞り込み条件（例:「女の子のキャラ」）。なければ空文字。status: 未回答・本人が回答済み。
@@ -399,7 +421,8 @@ export class ConversationState {
     /** 出した指摘を、要約の更新を待たずに記録する。 */
     recordNotified({ category, target, topic }) {
         const entry = { category: clip(category, 20), target: clip(target, 60), topic: clip(topic, 20) };
-        if (!entry.category) return;
+        // 回答候補は【通知済み】に載せない（載せると、同じ人物や作品を答えにする別の質問への候補まで出なくなる）
+        if (!entry.category || entry.category === '回答候補') return;
         if (RESOLVABLE_CATEGORIES.has(entry.category)) entry.resolved = false;
         this.notified.push(entry);
         if (this.notified.length > SUMMARY_LIMITS.notified) this.notified.splice(0, this.notified.length - SUMMARY_LIMITS.notified);
@@ -441,12 +464,14 @@ export class ConversationState {
 
 // .env は import 後に読み込まれることがあるため、Relay を作る時点で読む
 function readConfig(overrides = {}) {
-    const model = overrides.model || process.env.LIVE_MODEL || 'gemini-3.5-flash-lite';
+    const openai = useOpenAI();   // LLM_PROVIDER=openai で OpenAI（Fast mode）に切り替える
+    const model = overrides.model || (openai ? openAIModel() : process.env.LIVE_MODEL || 'gemini-3.5-flash-lite');
     return {
-        apiKey: process.env.AI_API_KEY?.trim(),
+        provider: openai ? 'openai' : 'gemini',
+        apiKey: openai ? process.env.OPENAI_API_KEY?.trim() : process.env.AI_API_KEY?.trim(),
         outputUrl: process.env.OUTPUT_URL ?? '',
         model,
-        summaryModel: process.env.SUMMARY_MODEL || model,   // 要約 AI のモデル（未設定ならリアルタイム AI と同じ）
+        summaryModel: openai ? openAISummaryModel() : process.env.SUMMARY_MODEL || model,   // 要約 AI のモデル（未設定ならリアルタイム AI と同じ）
         apiVersion: process.env.LIVE_API_VERSION || 'v1beta',
         summaryIntervalMs: SUMMARY_INTERVAL_MS,
         selfIdentified: false,   // 本人の声が登録され、発言に「本人」ラベルが付くか
@@ -475,6 +500,7 @@ function untilAborted(promise, signal) {
 }
 
 function createClient(config) {
+    if (config.provider === 'openai') return { models: openaiModels };
     return new GoogleGenAI({
         apiKey: config.apiKey,
         httpOptions: { apiVersion: config.apiVersion },
@@ -482,12 +508,13 @@ function createClient(config) {
 }
 
 /** リアルタイム AI に送るプロンプト本文を組み立てる。 */
-export function buildRealtimePrompt(text, recentLines = [], summaryText = '', selfIdentified = true) {
+export function buildRealtimePrompt(text, recentLines = [], summaryText = '', selfIdentified = true, { partial = false, earlier = [] } = {}) {
     const sections = [];
     if (!selfIdentified) sections.push(UNIDENTIFIED_SPEAKER_NOTE);
     if (summaryText) sections.push(`（会話の要約）\n${summaryText}`);
     if (recentLines.length) sections.push(`（ここまでの会話）\n${recentLines.join('\n')}`);
-    sections.push(`（今回の発言）\n${text}`);
+    if (earlier.length) sections.push(`（すでに出した指摘）\n${earlier.join('\n')}`);
+    sections.push(`（${partial ? '途中の発言' : '今回の発言'}）\n${text}`);
     return sections.join('\n\n');
 }
 
@@ -500,7 +527,7 @@ class RealtimeChannel {
 
     async connect() {
         // 常時接続は不要。キーの有無だけ確認する。
-        if (!this.config.apiKey) throw new Error('.env に AI_API_KEY がありません。');
+        if (!this.config.apiKey) throw new Error(`.env に ${this?.config?.provider === 'openai' ? 'OPENAI_API_KEY' : 'AI_API_KEY'} がありません。`);
     }
 
     close() {
@@ -511,10 +538,13 @@ class RealtimeChannel {
      * text を送り、Gemini の回答（構造化された指摘の配列）を返す。
      * recentLines（直近の発言）と summaryText（会話の要約）は文脈として添える。要約の更新は待たない。
      * onItem が指定された場合、JSON の要素が確定し次第、逐次 onItem({ category, target, message, line, topic }) を呼ぶ。
+     * partial は text が文の途中であること、earlier は同じ発言の途中で出した指摘（重複させない）、signal は中止用。
      */
-    async ask(text, recentLines = [], summaryText = '', onItem) {
-        const prompt = buildRealtimePrompt(text, recentLines, summaryText, this.config.selfIdentified);
+    async ask(text, recentLines = [], summaryText = '', onItem, { signal, partial = false, earlier = [] } = {}) {
+        const prompt = buildRealtimePrompt(text, recentLines, summaryText, this.config.selfIdentified, { partial, earlier });
         const abort = new AbortController();
+        if (signal?.aborted) abort.abort();
+        else signal?.addEventListener('abort', () => abort.abort(), { once: true });
         const stream = await this.ai.models.generateContentStream({
             model: this.config.model,
             contents: [{ role: 'user', parts: [{ text: prompt }] }],
@@ -535,7 +565,7 @@ class RealtimeChannel {
                     // line は Relay が話者の判定に、topic は通知済みの記録に使うため残す（onAnswer へ渡す前に外す）
                     const normalized = normalizeItem(raw);
                     if (!normalized) continue;
-                    const item = { ...normalized, line: raw.line, topic: String(raw.topic ?? '').trim() };
+                    const item = { ...normalized, line: raw.line, topic: String(raw.topic ?? '').trim(), heard: String(raw.heard ?? '').trim() };
                     items.push(item);
                     onItem?.(item);
                 }
@@ -626,10 +656,13 @@ export class Relay {
         this.wake = null;
         this.worker = null;
         this.deliveredItems = new Set();   // 送信済みの検出（重複送信を防ぐ）
+        this.early = { sentLength: 0, sentAt: 0, run: null };   // 文の途中での先行判定の状態
+        this.earlyRuns = new Set();   // 実行中の先行判定（文が確定しても止めず、遅れて届く用語解説も出す）
+        this.earlyItems = [];      // 先行判定で出した指摘（文末の判定に「すでに出した指摘」として添える）
     }
 
     async start() {
-        if (!this.config.apiKey) throw new Error('.env に AI_API_KEY がありません。');
+        if (!this.config.apiKey) throw new Error(`.env に ${this?.config?.provider === 'openai' ? 'OPENAI_API_KEY' : 'AI_API_KEY'} がありません。`);
         await this.live.connect();
         this.stopped = false;
         this.stopRequested = false;
@@ -652,6 +685,8 @@ export class Relay {
         this.accepting = false;
         this.stopRequested = true;
         this.retryAbortController.abort();
+        this.early.run?.controller.abort();
+        this.earlyRuns.forEach(run => run.controller.abort());
         this.stopSummary();
         this.wake?.();
         this.live.close();
@@ -707,30 +742,80 @@ export class Relay {
     onLine(speaker, text) {
         const trimmed = String(text ?? '').trim();
         if (!trimmed || !this.accepting) return;
+        // 文が確定した。実行中の先行判定は止めず、遅れて届く用語解説だけ出す（回答候補は確定後の判定に任せる）
+        if (this.early.run) this.early.run.superseded = true;
+        this.early.run = null;
+        this.early.sentLength = 0;
         const label = speakerLabel(String(speaker ?? ''));
         this.pending.push({ speaker: label, text: trimmed, role: speakerRole(String(speaker ?? ''), this.config.selfIdentified) });
         this.summaryQueue.push(`[#${++this.lineCount}] ${label}: ${trimmed}`);
         this.wake?.();
     }
 
+    /**
+     * 文の途中（暫定の文字起こし）を受け取るたびに呼ぶ。text は話し始めからの文全体。
+     * 一定量増えたときだけ、用語解説と回答候補を先に判定する。要約や履歴には入れない。
+     */
+    onPartial(speaker, text) {
+        const trimmed = String(text ?? '').trim();
+        const raw = String(speaker ?? '');
+        if (!this.accepting || this.retryBlocked || !raw || trimmed.length < EARLY_MIN_CHARS) return;
+        const role = speakerRole(raw, this.config.selfIdentified);
+        if (role !== 'other' && role !== 'any') return;   // 用語解説・回答候補は相手の行だけが対象
+        const early = this.early;
+        if (early.run) return;
+        if (trimmed.length < early.sentLength) early.sentLength = trimmed.length;   // 認識が修正されて短くなった
+        const now = Date.now();
+        if (trimmed.length - early.sentLength < EARLY_MIN_GROWTH || now - early.sentAt < EARLY_INTERVAL_MS) return;
+
+        const controller = new AbortController();
+        const run = { controller, superseded: false };
+        early.run = run;
+        this.earlyRuns.add(run);
+        early.sentLength = trimmed.length;
+        early.sentAt = now;
+        const label = speakerLabel(raw);
+        const lines = [{ speaker: label, text: trimmed, role }];
+        Promise.resolve()
+            .then(() => this.live.ask(`[1] ${label}: ${trimmed}`, this.history.slice(-RECENT_LINES), this.state.toPromptText(), item => {
+                if (controller.signal.aborted || !item || typeof item !== 'object' || !EARLY_CATEGORIES.has(item.category)) return;
+                if (run.superseded && item.category !== '用語解説') return;
+                const delivered = this.deliver(item, lines);
+                if (delivered) this.earlyItems.push(delivered);
+            }, { signal: controller.signal, partial: true }))
+            .catch(error => {
+                if (!controller.signal.aborted) console.error(`[先行判定失敗] ${errorMessage(error)}`);
+            })
+            .finally(() => {
+                if (early.run === run) early.run = null;
+                this.earlyRuns.delete(run);
+            });
+    }
+
+    /**
+     * 指摘を重複チェックして渡し先へ送る。item は { category, target, message }。互換のため、文字列（テストのモック等）も受け付ける。
+     * @returns {string | null} 送った指摘の文面（送らなかったときは null）
+     */
+    deliver(item, lines) {
+        if (item && typeof item === 'object' && !matchesSpeaker(item, lines)) return null;
+        const structured = item && typeof item === 'object' ? normalizeItem(item) : null;
+        const key = structured ? formatFeedbackItem(structured) : String(item ?? '').trim();
+        if (!key || this.deliveredItems.has(key)) return null;
+        // 用語解説・失言・敬語は、同じ対象への言い回し違いの再指摘も出さない（回答候補は別の質問で同じ候補があり得るため除く）
+        const target = structured?.target ? targetKey(structured.category, structured.target) : null;
+        if (target && structured.category !== '回答候補' && this.deliveredTargets.has(target)) return null;
+        this.deliveredItems.add(key);
+        if (target) this.deliveredTargets.add(target);
+        // 要約の更新を待たずに通知済みとして記録する（要約の遅れによる重複指摘を防ぐ）
+        if (structured) this.state.recordNotified({ ...structured, topic: item.topic });
+        Promise.resolve()
+            .then(() => this.onAnswer(key, structured ?? undefined))
+            .catch(error => console.error(`[回答処理エラー] ${error?.name ?? ''} ${error?.message ?? error}`.trim()));
+        return key;
+    }
+
     async runWorker() {
-        // item は { category, target, message }。互換のため、文字列（テストのモック等）も受け付ける
-        const deliver = (item, lines) => {
-            if (item && typeof item === 'object' && !matchesSpeaker(item, lines)) return;
-            const structured = item && typeof item === 'object' ? normalizeItem(item) : null;
-            const key = structured ? formatFeedbackItem(structured) : String(item ?? '').trim();
-            if (!key || this.deliveredItems.has(key)) return;
-            // 用語解説・失言・敬語は、同じ対象への言い回し違いの再指摘も出さない（回答候補は別の質問で同じ候補があり得るため除く）
-            const target = structured?.target ? targetKey(structured.category, structured.target) : null;
-            if (target && structured.category !== '回答候補' && this.deliveredTargets.has(target)) return;
-            this.deliveredItems.add(key);
-            if (target) this.deliveredTargets.add(target);
-            // 要約の更新を待たずに通知済みとして記録する（要約の遅れによる重複指摘を防ぐ）
-            if (structured) this.state.recordNotified({ ...structured, topic: item.topic });
-            Promise.resolve()
-                .then(() => this.onAnswer(key, structured ?? undefined))
-                .catch(error => console.error(`[回答処理エラー] ${error?.name ?? ''} ${error?.message ?? error}`.trim()));
-        };
+        const deliver = (item, lines) => this.deliver(item, lines);
         try {
             while (true) {
                 if (!this.pending.length || this.retryBlocked) {
@@ -741,6 +826,7 @@ export class Relay {
                 }
 
                 const lines = this.pending.splice(0);     // 待っている間にたまった発言は、まとめて送る
+                const earlier = this.earlyItems.splice(0);   // 文の途中ですでに出した指摘
                 let attempt = 0;
                 let answer;
                 let delivered = false;
@@ -753,7 +839,7 @@ export class Relay {
                         answer = await this.live.ask(text, this.history.slice(-RECENT_LINES), this.state.toPromptText(), item => {
                             delivered = true;
                             deliver(item, lines);
-                        });
+                        }, { earlier });
                         succeeded = true;
                         break;
                     } catch (error) {

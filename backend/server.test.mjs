@@ -795,3 +795,79 @@ test('reports a failed final analysis instead of silently marking it complete', 
     assert.equal(final.analyzedSeconds, 0);
     assert.match(final.error, /文字起こし/);
 });
+
+test('judges terms and answer candidates on a partial sentence, then lets the final sentence add a new explanation', async t => {
+    t.mock.method(console, 'log', () => {});
+    const answers = [];
+    const calls = [];
+    const liveChannel = {
+        async connect() {},
+        async ask(text, recent, summary, onItem, options = {}) {
+            calls.push({ text, options });
+            if (options.partial) {
+                // 失言は先行判定では出さない
+                onItem({ line: 1, category: '用語解説', target: 'RAG', message: '検索で回答を補う手法。' });
+                onItem({ line: 1, category: '失言', target: 'ばか', message: '見下す発言。' });
+            } else {
+                onItem({ line: 1, category: '用語解説', target: 'RAG', message: '検索で回答を補う手法。' });
+                onItem({ line: 1, category: '用語解説', target: 'LangChain', message: 'LLM アプリの開発ライブラリ。' });
+            }
+            return [];
+        },
+        close() {},
+    };
+    const relay = new Relay({ apiKey: 'test-key', selfIdentified: true, liveChannel, onAnswer: (_, item) => answers.push(item.target) });
+    await relay.start();
+    relay.onPartial('S1', 'RAG ってどう');                     // 6文字以上だが、短すぎる増分は送らない
+    for (let attempt = 0; calls.length === 0 && attempt < 150; attempt++) await pause(10);
+    await pause(20);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].options.partial, true);
+    assert.deepEqual(answers, ['RAG']);
+    relay.onPartial('S1', 'RAG ってどういうものか知ってますか');   // 間隔が短いので送らない
+    relay.onPartial('本人', 'RAG ってどういうものか知っていますか？だけど');   // 本人の行は対象外
+    await pause(20);
+    assert.equal(calls.length, 1);
+
+    relay.onLine('S1', 'RAG ってどういうものか知ってますか。LangChain でも使えます。');
+    for (let attempt = 0; calls.length < 2 && attempt < 150; attempt++) await pause(10);
+    await pause(20);
+    await relay.stop();
+    assert.equal(calls.length, 2);
+    assert.ok(!calls[1].options.partial);
+    assert.equal(calls[1].options.earlier.length, 1);
+    assert.match(calls[1].options.earlier[0], /RAG/);
+    assert.deepEqual(answers, ['RAG', 'LangChain']);
+});
+
+test('keeps a running partial judgment after the sentence is confirmed, but only for term explanations', async t => {
+    t.mock.method(console, 'log', () => {});
+    const answers = [];
+    let releasePartial;
+    const gate = new Promise(resolve => { releasePartial = resolve; });
+    let partialStarted = false;
+    const liveChannel = {
+        async connect() {},
+        async ask(text, recent, summary, onItem, options = {}) {
+            if (options.partial) {
+                partialStarted = true;
+                await gate;
+                onItem({ line: 1, category: '回答候補', target: 'ルフィ', message: '主人公。' });
+                onItem({ line: 1, category: '用語解説', target: 'ゾロ', message: '剣士。' });
+                assert.equal(options.signal.aborted, false, 'a confirmed sentence must not cancel the partial judgment');
+            }
+            return [];
+        },
+        close() {},
+    };
+    const relay = new Relay({ apiKey: 'test-key', selfIdentified: true, liveChannel, onAnswer: (_, item) => answers.push(`${item.category}:${item.target}`) });
+    await relay.start();
+    relay.onPartial('S1', 'ワンピースのキャラで好きなのは');
+    for (let attempt = 0; !partialStarted && attempt < 150; attempt++) await pause(10);
+    relay.onLine('S1', 'ワンピースのキャラで好きなのは誰？');
+    await pause(30);
+    releasePartial();
+    await pause(50);
+    await relay.stop();
+    assert.deepEqual(answers, ['用語解説:ゾロ']);
+});

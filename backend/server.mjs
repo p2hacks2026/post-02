@@ -6,6 +6,7 @@ import {
 } from './analysis.mjs';
 import { openSpeechmatics, probeSpeechmatics, SELF_LABEL } from './speechmatics.mjs';
 import { Relay, probeGemini } from './relay.mjs';
+import { useOpenAI } from './llm.mjs';
 
 const MAX_BYTES = MAX_SECONDS * BYTES_PER_SECOND;
 const MAX_SESSIONS = 8;
@@ -81,10 +82,15 @@ async function readVoiceProfile(request) {
     return identifiers;
 }
 
+/** 判定 AI（LLM_PROVIDER に応じて Gemini か OpenAI）のキー。 */
+function judgeApiKey() {
+    return (useOpenAI() ? process.env.OPENAI_API_KEY : process.env.AI_API_KEY)?.trim();
+}
+
 export function createBackend({
     analyzeAudio, streamAudio, relayEnabled = true,
     relayFactory = options => new Relay(options),
-    geminiApiKey = process.env.AI_API_KEY?.trim(),
+    geminiApiKey = judgeApiKey(),
     checks,
 } = {}) {
     const sessions = new Map();
@@ -104,7 +110,7 @@ export function createBackend({
     function startRealtime(session, identifiers) {
         const words = [];
         return streamAudio({
-            partial(text, speaker, continuing) {
+            partial(text, speaker, continuing, sentenceText) {
                 const selfLabel = identifiers ? SELF_LABEL : undefined;
                 session.partialTranscript = text;
                 session.partialIsSelf = Boolean(identifiers && speaker === SELF_LABEL);
@@ -112,6 +118,10 @@ export function createBackend({
                 session.partialSpeaker = text && speaker
                     ? speakerNumber(words, speaker, selfLabel) : undefined;
                 session.partialContinues = Boolean(text && continuing);
+                // 文が確定する前でも、用語解説・回答候補だけ先に判定させる
+                if (session.relay && speaker && sentenceText) {
+                    session.relay.onPartial(speaker === SELF_LABEL ? '本人' : speaker, sentenceText);
+                }
             },
             final(segments, end, relayLines) {
                 session.partialTranscript = '';
@@ -386,7 +396,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
 
     const apiKey = process.env.OPENAI_API_KEY?.trim();
     const speechmaticsKey = process.env.SPEECHMATICS_API_KEY?.trim();
-    const geminiKey = process.env.AI_API_KEY?.trim();
+    const geminiKey = judgeApiKey();
     const host = process.env.HOST || '127.0.0.1';
     const port = Number(process.env.PORT || 8765);
     const analyzeAudio = apiKey ? pcm => transcribe(pcm, apiKey) : undefined;
