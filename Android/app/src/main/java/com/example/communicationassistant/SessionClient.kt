@@ -26,6 +26,10 @@ internal data class SessionResult(
     val segments: List<TranscriptSegment> = emptyList(),
     val partialTranscript: String? = null,
     val partialIsSelf: Boolean = false,
+    /** 暫定の話者番号。話者が未確定の間は null。 */
+    val partialSpeaker: Int? = null,
+    /** 暫定が、確定済みの最後の行の続きであるか。 */
+    val partialContinues: Boolean = false,
     val aiAnswer: String? = null,
     /** `feedbackItems`。旧サーバーなど項目が無い応答では null。 */
     val feedbackItems: List<FeedbackItem>? = null,
@@ -116,6 +120,8 @@ internal class SessionClient(private val baseUrl: String = DEFAULT_SERVER_URL) {
             }.orEmpty(),
             partialTranscript = json.optionalText("partialTranscript"),
             partialIsSelf = json.optBoolean("partialIsSelf"),
+            partialSpeaker = if (json.has("partialSpeaker") && !json.isNull("partialSpeaker")) json.optInt("partialSpeaker") else null,
+            partialContinues = json.optBoolean("partialContinues"),
             aiAnswer = json.optionalText("aiAnswer"),
             feedbackItems = json.optJSONArray("feedbackItems")?.let { entries ->
                 (0 until entries.length()).mapNotNull { index ->
