@@ -871,3 +871,172 @@ test('keeps a running partial judgment after the sentence is confirmed, but only
     await relay.stop();
     assert.deepEqual(answers, ['用語解説:ゾロ']);
 });
+
+test('passes the head of each streamed item to onHead before its message arrives', () => {
+    const parser = new JsonArrayStreamParser();
+    const json = JSON.stringify([
+        { line: 1, category: '用語解説', heard: 'スコヴィル', target: 'スコ"ヴィラン', message: '長い説明', topic: '' },
+        { line: 2, category: '回答候補', heard: '', target: 'ノエル', message: '説明' },
+    ]);
+    const events = [];
+    for (const ch of json) {
+        for (const item of parser.feed(ch, head => events.push(['head', head]))) events.push(['item', item.target]);
+    }
+    assert.deepEqual(events, [
+        ['head', { index: 0, line: 1, category: '用語解説', heard: 'スコヴィル', target: 'スコ"ヴィラン' }],
+        ['item', 'スコ"ヴィラン'],
+        ['head', { index: 1, line: 2, category: '回答候補', heard: '', target: 'ノエル' }],
+        ['item', 'ノエル'],
+    ]);
+});
+
+// ========== 保留中カードの先出しと解説キャッシュ（#144） ==========
+
+/** onHead と onItem を、実際のストリーミングと同じ順（target → message）で呼ぶ判定 AI のモック。 */
+function streamingLiveChannel(respond) {
+    return {
+        calls: [],
+        async connect() {},
+        async ask(text, recent, summary, onItem, options = {}) {
+            this.calls.push({ text, options });
+            const items = await respond(text, options);
+            for (const [index, item] of items.entries()) {
+                options.onHead?.({ index, line: item.line, category: item.category, heard: item.heard ?? '', target: item.target });
+                await pause(5);
+                if (item.message !== undefined) onItem({ ...item, index });
+            }
+            return items;
+        },
+        close() {},
+    };
+}
+
+test('shows a pending card as soon as the target arrives and fills the same id', async t => {
+    t.mock.method(console, 'log', () => {});
+    const cards = [];
+    const answers = [];
+    const liveChannel = streamingLiveChannel(async () => [
+        { line: 1, category: '用語解説', heard: 'スコヴィル', target: 'スコヴィラン', message: 'ポケモンの一種。' },
+        { line: 1, category: '回答候補', target: 'ノエル', message: '主人公の姉。' },
+    ]);
+    const relay = new Relay({
+        apiKey: 'test-key', selfIdentified: true, liveChannel,
+        onCard: card => cards.push(card),
+        onAnswer: (answer, item, meta) => answers.push([item.target, meta.id]),
+    });
+    await relay.start();
+    relay.onLine('S1', 'スコヴィルって強いの？女の子のキャラだと？');
+    await waitUntil(() => answers.length === 2);
+    await relay.stop();
+    assert.deepEqual(cards, [
+        { id: 'c1', category: '用語解説', target: 'スコヴィラン', message: '', pending: true },
+        { id: 'c1', category: '用語解説', target: 'スコヴィラン', message: 'ポケモンの一種。', pending: false },
+        { id: 'c2', category: '回答候補', target: 'ノエル', message: '', pending: true },
+        { id: 'c2', category: '回答候補', target: 'ノエル', message: '主人公の姉。', pending: false },
+    ], 'heard はカードに出さない');
+    assert.deepEqual(answers, [['スコヴィラン', 'c1'], ['ノエル', 'c2']]);
+});
+
+test('removes a pending card whose item never completes and does not duplicate cards across runs', async t => {
+    t.mock.method(console, 'log', () => {});
+    const cards = [];
+    const liveChannel = streamingLiveChannel(async (text, options) => options.partial
+        ? [{ line: 1, category: '用語解説', target: 'RAG', message: '検索で回答を補う手法。' }, { line: 1, category: '用語解説', target: 'LangChain' }]
+        : [{ line: 1, category: '用語解説', target: 'RAG', message: '検索で回答を補う手法。' }]);
+    const relay = new Relay({ apiKey: 'test-key', selfIdentified: true, liveChannel, onCard: card => cards.push(card), onAnswer() {} });
+    await relay.start();
+    relay.onPartial('S1', 'RAG と LangChain って何');
+    await waitUntil(() => cards.some(card => card.removed));
+    relay.onLine('S1', 'RAG と LangChain って何ですか');
+    await waitUntil(() => liveChannel.calls.length === 2);
+    await pause(50);
+    await relay.stop();
+    assert.deepEqual(cards.map(card => card.removed ? `${card.id}:削除` : `${card.id}:${card.target}:${card.pending ? '保留' : '完成'}`), [
+        'c1:RAG:保留', 'c1:RAG:完成', 'c2:LangChain:保留', 'c2:削除',
+    ], '確定後の判定は RAG を重複させない');
+});
+
+test('delivers a prefetched explanation without calling the judge AI and skips terms the user said first', async t => {
+    t.mock.method(console, 'log', () => {});
+    const cards = [];
+    const summaryChannel = {
+        async summarize() {
+            return { scene: { relations: [], tone: '' }, topics: [{ id: 't1', title: 'ブラッククローバー', status: '継続中' }], terms: [], questions: [], resolved: [] };
+        },
+    };
+    const prefetchChannel = {
+        calls: 0,
+        async predict() {
+            this.calls++;
+            return [
+                { term: 'ノエル・シルヴァ', aliases: ['ノエル'], message: '黒の暴牛の魔道士。', topic: 't1' },
+                { term: 'アスタ', aliases: [], message: '主人公。', topic: 't1' },
+            ];
+        },
+    };
+    const liveChannel = streamingLiveChannel(async () => []);
+    const relay = new Relay({
+        apiKey: 'test-key', selfIdentified: true, liveChannel, summaryChannel, prefetchChannel, summaryIntervalMs: 10,
+        onCard: card => cards.push(card), onAnswer() {},
+    });
+    await relay.start();
+    relay.onLine('S1', 'ブラクロ見てる？');
+    await waitUntil(() => relay.explanations.size === 2);
+    assert.equal(prefetchChannel.calls, 1);
+    relay.onPartial('本人', 'アスタは知ってる');
+    relay.onPartial('S1', 'ノエルが好きなんだよね');
+    await pause(20);
+    await relay.stop();
+    assert.deepEqual(cards.filter(card => !card.pending), [
+        { id: 'c1', category: '用語解説', target: 'ノエル・シルヴァ', message: '黒の暴牛の魔道士。', pending: false },
+    ]);
+});
+
+test('streams pending cards over SSE and returns them only to clients that ask for pending', async t => {
+    let options;
+    const request = await startServer(t, {
+        relayEnabled: true,
+        geminiApiKey: 'test-key',
+        relayFactory: relayOptions => {
+            options = relayOptions;
+            return { async start() {}, async stop() {}, onLine() {} };
+        },
+        streamAudio: () => ({ send() {}, close() {}, finish() {} }),
+    });
+    const { data: session } = await request('POST', '/sessions?mode=microphone');
+    const controller = new AbortController();
+    t.after(() => controller.abort());
+    const response = await fetch(`${request.root}/sessions/${session.id}/events`, { signal: controller.signal });
+    assert.equal(response.headers.get('content-type'), 'text/event-stream; charset=utf-8');
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = '';
+    const nextEvent = async () => {
+        while (!buffer.includes('\n\n')) buffer += (await reader.read()).value;
+        const [block] = buffer.split('\n\n', 1);
+        buffer = buffer.slice(block.length + 2);
+        if (block.startsWith(':')) return nextEvent();
+        const [, event] = /^event: (.+)$/m.exec(block);
+        const [, data] = /^data: (.+)$/m.exec(block);
+        return { event, data: JSON.parse(data) };
+    };
+    assert.equal((await nextEvent()).event, 'state');
+
+    options.onCard({ id: 'c1', category: '用語解説', target: 'RAM', message: '', pending: true });
+    await pause(10);
+    assert.deepEqual(await nextEvent(), { event: 'card', data: { id: 'c1', category: '用語解説', target: 'RAM', message: '', pending: true } });
+    assert.deepEqual((await request('GET', `/sessions/${session.id}`)).data.feedbackItems, [], '旧クライアントには保留中を返さない');
+    assert.deepEqual((await request('GET', `/sessions/${session.id}?pending=1`)).data.feedbackItems, [
+        { id: 'c1', category: '用語解説', target: 'RAM', message: '', pending: true },
+    ]);
+
+    const item = { category: '用語解説', target: 'RAM', message: '作業用メモリ。' };
+    options.onCard({ id: 'c1', ...item, pending: false });
+    options.onAnswer('用語解説：RAM:\n作業用メモリ。', item, { id: 'c1' });
+    assert.deepEqual(await nextEvent(), { event: 'card', data: { id: 'c1', ...item, pending: false } });
+    const { data } = await request('GET', `/sessions/${session.id}`);
+    assert.deepEqual(data.feedbackItems, [{ id: 'c1', ...item }]);
+    assert.deepEqual(data.feedback, ['用語解説：RAM:\n作業用メモリ。']);
+    options.onCard({ id: 'c1', removed: true });
+    assert.deepEqual(await nextEvent(), { event: 'card', data: { id: 'c1', removed: true } });
+    controller.abort();
+});

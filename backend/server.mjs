@@ -35,7 +35,17 @@ function stopRelay(relay) {
     });
 }
 
-function readState(session) {
+/**
+ * 保留中を含むカードの一覧（作った順）。pending を指定したクライアントと SSE にだけ返す。
+ * 旧クライアントは feedbackItems を id なしで読むため、本文が埋まったカードだけを返す。
+ */
+function cardItems(session) {
+    const items = [...session.cards.values()];
+    for (const item of session.feedbackItems) if (!item.id) items.push({ ...item, pending: false });
+    return items;
+}
+
+function readSessionState(session, { pending = false } = {}) {
     return {
         id: session.id,
         status: session.status,
@@ -50,9 +60,17 @@ function readState(session) {
         voiceProfile: session.status === 'complete' ? session.voiceProfile : undefined,
         aiAnswer: session.aiAnswer ?? '',
         feedback: session.feedback ?? [],
-        feedbackItems: session.feedbackItems ?? [],
+        feedbackItems: pending ? cardItems(session) : session.feedbackItems ?? [],
         ...session.analysis,
     };
+}
+
+const SSE_STATE_INTERVAL_MS = 200;   // SSE で状態を送る最短の間隔（途中の文字起こしは頻繁に変わるため）
+const SSE_HEARTBEAT_MS = 1_000;      // 変化がなくても状態を確認して送る間隔（録音の状態の変化も拾う）
+
+/** SSE の購読者に送る。card は即時、state は間引いて送る。 */
+function notify(session, event, data) {
+    for (const listener of session.listeners) listener(event, data);
 }
 
 function reply(response, status, data) {
@@ -118,6 +136,7 @@ export function createBackend({
                 session.partialSpeaker = text && speaker
                     ? speakerNumber(words, speaker, selfLabel) : undefined;
                 session.partialContinues = Boolean(text && continuing);
+                notify(session, 'state');
                 // 文が確定する前でも、用語解説・回答候補だけ先に判定させる
                 if (session.relay && speaker && sentenceText) {
                     session.relay.onPartial(speaker === SELF_LABEL ? '本人' : speaker, sentenceText);
@@ -132,6 +151,7 @@ export function createBackend({
                     words.push(...segments);
                     session.analysis = summarize(words, session.bytes / BYTES_PER_SECOND, identifiers ? SELF_LABEL : undefined);
                 };
+                notify(session, 'state');
                 if (session.relay) {
                     // 本人と他者、すべての確定発言を Gemini に送って分析する
                     for (const line of relayLines) {
@@ -225,9 +245,64 @@ export function createBackend({
         }
     }
 
+    /**
+     * GET /sessions/{id}/events: 状態とカードの変化を SSE で即時に送る。
+     * event: state は readState と同じ内容（保留中のカードを含む）、event: card は1枚のカードの追加・更新・削除。
+     */
+    function streamEvents(session, request, response) {
+        response.writeHead(200, {
+            'Content-Type': 'text/event-stream; charset=utf-8',
+            'Cache-Control': 'no-store',
+            Connection: 'keep-alive',
+            'X-Accel-Buffering': 'no',
+        });
+        response.flushHeaders?.();
+        let lastState = '';
+        let stateTimer = null;
+        let lastStateAt = 0;
+        const write = (event, data) => {
+            if (response.destroyed || response.writableEnded) return;
+            session.lastSeen = Date.now();
+            response.write(`event: ${event}\ndata: ${data}\n\n`);
+        };
+        const sendState = () => {
+            stateTimer = null;
+            lastStateAt = Date.now();
+            const json = JSON.stringify(readSessionState(session, { pending: true }));
+            if (json !== lastState) {
+                lastState = json;
+                write('state', json);
+            } else {
+                response.write(': keep-alive\n\n');
+            }
+            if (['complete', 'failed'].includes(session.status)) close();
+        };
+        const listener = (event, data) => {
+            if (event === 'card') {
+                write('card', JSON.stringify(data));
+                return;
+            }
+            if (stateTimer) return;
+            stateTimer = setTimeout(sendState, Math.max(0, SSE_STATE_INTERVAL_MS - (Date.now() - lastStateAt)));
+        };
+        const heartbeat = setInterval(sendState, SSE_HEARTBEAT_MS);
+        function close() {
+            clearInterval(heartbeat);
+            clearTimeout(stateTimer);
+            session.listeners.delete(listener);
+            if (!response.writableEnded) response.end();
+        }
+        session.listeners.add(listener);
+        request.on('close', close);
+        sendState();
+    }
+
     async function route(request, response) {
         const { pathname, searchParams } = new URL(request.url, 'http://localhost');
         const method = request.method;
+        // pending=1 のクライアントには、保留中のカードも feedbackItems に入れて返す
+        const pendingCards = searchParams.get('pending') === '1';
+        const readState = target => readSessionState(target, { pending: pendingCards });
         if (method === 'GET' && pathname === '/health') {
             return reply(response, 200, { microphoneAvailable, maxSeconds: MAX_SECONDS });
         }
@@ -265,19 +340,27 @@ export function createBackend({
                 id: randomUUID(), mode, status: 'recording', chunks: [], bytes: 0, nextSequence: 0,
                 attemptedBytes: 0, analyzedBytes: 0, running: false, finished: false,
                 lastSeen: Date.now(), error: null, analysis: summarize([], 0), aiAnswer: '', feedback: [], feedbackItems: [], relay: null,
+                cards: new Map(), listeners: new Set(),
             };
 
             if (mode === 'microphone' && streamAudio && relayEnabled && geminiApiKey) {
                 session.relay = relayFactory({
                     selfIdentified: Boolean(identifiers),   // 声が未登録なら「本人」ラベルが付かない
-                    onAnswer(answer, structured) {
+                    onAnswer(answer, structured, meta) {
                         const item = String(answer ?? '').trim();
                         if (!item || item === 'なし') return;
                         if (!session.feedback.includes(item)) {
                             session.feedback.push(item);
-                            if (structured) session.feedbackItems.push(structured);
+                            if (structured) session.feedbackItems.push(meta?.id ? { id: meta.id, ...structured } : structured);
                         }
                         session.aiAnswer = item;   // 直近の検出も aiAnswer に残す（後方互換）
+                    },
+                    // 保留中カードの先出しと、同じ id での更新・削除（SSE ですぐ通知する）
+                    onCard(card) {
+                        if (!card?.id) return;
+                        if (card.removed) session.cards.delete(card.id);
+                        else session.cards.set(card.id, { id: card.id, category: card.category, ...(card.target ? { target: card.target } : {}), message: card.message ?? '', pending: Boolean(card.pending) });
+                        notify(session, 'card', card.removed ? { id: card.id, removed: true } : session.cards.get(card.id));
                     },
                 });
 
@@ -310,11 +393,12 @@ export function createBackend({
             return reply(response, 201, readState(session));
         }
 
-        const match = /^\/sessions\/([a-f0-9-]+)(?:\/(finish|audio\/(\d+)))?$/.exec(pathname);
+        const match = /^\/sessions\/([a-f0-9-]+)(?:\/(finish|events|audio\/(\d+)))?$/.exec(pathname);
         const session = match && sessions.get(match[1]);
         if (!session) throw new RequestError(404, 'セッションが見つかりません。');
         session.lastSeen = Date.now();
         if (method === 'GET' && !match[2]) return reply(response, 200, readState(session));
+        if (method === 'GET' && match[2] === 'events') return streamEvents(session, request, response);
         if (method === 'POST' && match[2] === 'finish') {
             if (!session.finished && session.status === 'recording') {
                 session.finished = true;

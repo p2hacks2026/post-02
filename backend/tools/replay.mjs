@@ -1,0 +1,107 @@
+// 台本（「話者: 発言」の行）を、話す速さに合わせた途中結果（partial）と確定（final）として Relay に流し、
+// 語が文字起こしに現れてからカードが出るまでの遅れを測る。Speechmatics は使わない。AI は .env の設定（LLM_PROVIDER）を使う。
+//   node backend/tools/replay.mjs <台本.txt> [--repeat 回数] [--cps 1秒あたりの文字数] [--final-delay 秒] [--gap 秒] [--json 出力.jsonl]
+// 遅れ = カードが出た時刻 − その語（target か、直す前の表記 heard）を含む途中結果が最初に届いた時刻
+import { appendFileSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { Relay } from '../relay.mjs';
+
+try {
+    process.loadEnvFile(fileURLToPath(new URL('../../.env', import.meta.url)));
+} catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+}
+
+const args = process.argv.slice(2);
+const option = (name, fallback) => {
+    const index = args.indexOf(`--${name}`);
+    return index < 0 ? fallback : args.splice(index, 2)[1];
+};
+const repeat = Number(option('repeat', 1));
+const cps = Number(option('cps', 8));                  // 日本語の会話でおよそ 7〜8 文字/秒
+const partialMs = Number(option('partial-ms', 300));   // Speechmatics の途中結果の間隔
+const finalDelay = Number(option('final-delay', 1.5)); // 文末から確定が届くまで（max_delay は 2 秒）
+const gap = Number(option('gap', 1.5));                // 次の発言までの間
+const jsonOut = option('json', '');
+const file = args[0];
+if (!file) throw new Error('使い方: node backend/tools/replay.mjs <台本.txt> [--repeat 回数]');
+
+const script = readFileSync(file, 'utf8').split(/\r?\n/)
+    .map(line => /^\s*([^#:：]+)[:：]\s*(.+)$/.exec(line))
+    .filter(Boolean)
+    .map(([, speaker, text]) => ({ speaker: speaker.trim(), text: text.trim() }));
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+const pct = (values, p) => values.length ? values[Math.min(values.length - 1, Math.ceil(values.length * p) - 1)] : NaN;
+const summary = values => {
+    const sorted = [...values].sort((a, b) => a - b);
+    const within = sorted.filter(value => value <= 1).length;
+    return `${sorted.length}件 中央値 ${pct(sorted, 0.5).toFixed(2)}s p90 ${pct(sorted, 0.9).toFixed(2)}s 1秒以内 ${(100 * within / (sorted.length || 1)).toFixed(0)}%`;
+};
+
+const firstShown = [];   // 保留中を含め、カードが最初に画面に出るまで
+const completed = [];    // 本文が埋まるまで
+for (let run = 1; run <= repeat; run++) {
+    const heard = [];    // { at, text }
+    const cards = new Map();
+    const log = (type, data) => jsonOut && appendFileSync(jsonOut, JSON.stringify({ at: new Date().toISOString(), run, type, ...data }) + '\n');
+    const relay = new Relay({
+        selfIdentified: script.some(line => line.speaker === '本人'),
+        onAnswer: () => {},
+        onCard: card => {
+            const now = Date.now();
+            if (card.removed) {
+                console.log(`  - 取り消し ${cards.get(card.id)?.target ?? card.id}`);
+                log('removed', { id: card.id });
+                return;
+            }
+            const entry = cards.get(card.id) ?? { first: now, target: card.target, category: card.category };
+            cards.set(card.id, entry);
+            if (!card.pending) entry.done = now;
+            entry.target = card.target;
+            log('card', { ...card });
+            console.log(`  ${card.pending ? '…' : '★'} ${card.category}：${card.target ?? ''}${card.pending ? '' : ` — ${card.message}`}`);
+        },
+    });
+    await relay.start();
+    console.log(`\n=== ${file} ${run}/${repeat}`);
+    for (const { speaker, text } of script) {
+        console.log(`${speaker}: ${text}`);
+        const started = Date.now();
+        for (let length = 0; length < text.length;) {
+            length = Math.min(text.length, Math.max(length + 1, Math.round((Date.now() - started) / 1000 * cps)));
+            const partial = text.slice(0, length);
+            heard.push({ at: Date.now(), text: partial, speaker });
+            log('partial', { speaker, text: partial });
+            relay.onPartial(speaker, partial);
+            if (length < text.length) await sleep(partialMs);
+        }
+        await sleep(finalDelay * 1000);
+        log('line', { speaker, text });
+        relay.onLine(speaker, text);
+        await sleep(gap * 1000);
+    }
+    while (relay.pending.length && !relay.retryBlocked) await sleep(200);
+    await sleep(3000);   // 遅れて届くカードを待つ
+    await relay.stop().catch(error => console.error(error.message));
+
+    for (const card of cards.values()) {
+        const key = normalize(card.target ?? '');
+        const first = heard.find(entry => key && normalize(entry.text).includes(key));
+        if (!first) {
+            console.log(`  ?  ${card.category}：${card.target}（文字起こしに見つからない: 回答候補や表記の訂正）`);
+            continue;
+        }
+        const shown = (card.first - first.at) / 1000;
+        firstShown.push(shown);
+        if (card.done) completed.push((card.done - first.at) / 1000);
+        console.log(`  ${shown.toFixed(2).padStart(6)}s 表示 / ${card.done ? `${((card.done - first.at) / 1000).toFixed(2)}s 完成` : '未完成'}  ${card.category}：${card.target}`);
+    }
+}
+
+function normalize(text) {
+    return String(text).normalize('NFKC').replace(/\s+/g, '').toLowerCase();
+}
+
+console.log(`\n表示（保留中を含む）: ${summary(firstShown)}`);
+console.log(`完成: ${summary(completed)}`);
+console.log('※ 回答候補は答えの語が発言に無いため、ここでは測らない（質問の発言からの遅れは --json のログで確認）');

@@ -39,9 +39,9 @@ export function toJsonSchema(schema) {
 async function request({ model, contents, config }, stream) {
     const key = process.env.OPENAI_API_KEY?.trim();
     const tier = (process.env.OPENAI_SERVICE_TIER || 'priority').trim().toLowerCase();
-    const schema = toJsonSchema(config.responseSchema);
+    const schema = config.responseSchema ? toJsonSchema(config.responseSchema) : null;   // 無ければ自由な文章で返す（接続確認）
     // OpenAI はルートに配列を置けないため {"items": [...]} で包み、受け取った後に外す
-    const wrapped = schema.type === 'array';
+    const wrapped = schema?.type === 'array';
     const root = wrapped ? { type: 'object', properties: { items: schema }, required: ['items'], additionalProperties: false } : schema;
     const effort = process.env.OPENAI_REASONING_EFFORT || (model.startsWith('gpt-6') ? 'none' : '');
     const response = await fetch(`${process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1'}/chat/completions`, {
@@ -59,7 +59,7 @@ async function request({ model, contents, config }, stream) {
                 { role: 'system', content: config.systemInstruction },
                 { role: 'user', content: contents[0].parts[0].text },
             ],
-            response_format: { type: 'json_schema', json_schema: { name: 'result', strict: true, schema: root } },
+            ...(root ? { response_format: { type: 'json_schema', json_schema: { name: 'result', strict: true, schema: root } } } : {}),
         }),
     });
     if (!response.ok) {
@@ -121,11 +121,11 @@ export const openaiModels = {
         return (async function* () { for await (const text of deltas(response, model)) yield { text }; })();
     },
     async generateContent(params) {
-        const { response } = await request(params, false);
+        const { response, wrapped } = await request(params, false);
         const body = await response.json();
         reportUsage(body.usage, params.model);
         const message = body.choices?.[0]?.message;
         if (!message?.content) throw new Error(`OpenAI が回答しませんでした: ${message?.refusal ?? '空の応答'}`);
-        return { text: message.content };
+        return { text: wrapped ? JSON.stringify(JSON.parse(message.content).items ?? []) : message.content };
     },
 };
