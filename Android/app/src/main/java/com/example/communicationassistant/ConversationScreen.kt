@@ -448,6 +448,11 @@ private fun RecordingScreen(state: SessionUiState, onStop: () -> Unit) {
 
     BackHandler { if (canStop) confirmStop = true }
 
+    if (!canStop) {
+        LoadingScreen()
+        return
+    }
+
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
             Modifier.widthIn(max = 520.dp).fillMaxSize().padding(top = 38.dp),
@@ -480,6 +485,29 @@ private fun RecordingScreen(state: SessionUiState, onStop: () -> Unit) {
                 confirmStop = false
                 onStop()
             },
+        )
+    }
+}
+
+// Figma 読み込み画面（398:1046）。録音終了後の集計中は青灰色の全面に文言だけを出す。
+@Composable
+private fun LoadingScreen() {
+    Box(
+        Modifier.fillMaxSize().background(AppPalette.Loading).semantics { liveRegion = LiveRegionMode.Polite },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text("集計中", color = AppPalette.Cream, fontSize = 26.sp, lineHeight = 32.sp, fontFamily = DisplayFont)
+    }
+}
+
+// Figma 起動画面（325:668）。コーラル地にロゴを出し、0.3 秒のフェードでホームへ移る。
+@Composable
+internal fun LaunchScreen(modifier: Modifier = Modifier) {
+    Box(modifier.fillMaxSize().background(AppPalette.Coral), contentAlignment = Alignment.Center) {
+        Image(
+            painterResource(R.drawable.app_logo),
+            contentDescription = "muuun",
+            modifier = Modifier.padding(horizontal = 28.dp).fillMaxWidth().aspectRatio(3f),
         )
     }
 }
