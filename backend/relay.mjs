@@ -211,6 +211,9 @@ export const EARLY_SYSTEM_PROMPT = SYSTEM_PROMPT
 // 本人の声が未登録で「本人」ラベルが付かない場合に、リクエストへ添える
 const UNIDENTIFIED_SPEAKER_NOTE = '（話者について）本人の声が登録されていないため、どの話者が本人か分からない。「不明」を含むすべての行を、用語解説・回答候補では相手の行として、失言・警告では本人の行として判定する。「本人が先に使った語や話題」の扱いは適用しない。';
 
+// デモモード（allSpeakers）で、リクエストへ添える。「本人」ラベルの行も含めて、すべての行を両方の対象にする
+const ALL_SPEAKERS_NOTE = '（話者について）デモモード。話者のラベル（「本人」「不明」を含む）にかかわらず、すべての行を、用語解説・回答候補では相手の行として、失言・警告では本人の行として判定する。「本人」の行で出た語や話題も用語解説の対象にする。「本人が先に使った語や話題」の扱いは適用しない。';
+
 // 出力形式（Structured Outputs）。category は判定項目名と対応させる
 export const FEEDBACK_CATEGORIES = ['用語解説', '回答候補', '失言', '警告'];
 // アーカイブした話題の詳細をリアルタイム AI が要求するときのカテゴリ（利用者には通知しない）
@@ -772,9 +775,10 @@ function createClient(config) {
 }
 
 /** リアルタイム AI に送るプロンプト本文を組み立てる。 */
-export function buildRealtimePrompt(text, recentLines = [], summaryText = '', selfIdentified = true, { partial = false, earlier = [], recentCandidates = [] } = {}) {
+export function buildRealtimePrompt(text, recentLines = [], summaryText = '', selfIdentified = true, { partial = false, earlier = [], recentCandidates = [], allSpeakers = false } = {}) {
     const sections = [];
-    if (!selfIdentified) sections.push(UNIDENTIFIED_SPEAKER_NOTE);
+    if (allSpeakers) sections.push(ALL_SPEAKERS_NOTE);
+    else if (!selfIdentified) sections.push(UNIDENTIFIED_SPEAKER_NOTE);
     if (summaryText) sections.push(`（会話の要約）\n${summaryText}`);
     if (recentLines.length) sections.push(`（ここまでの会話）\n${recentLines.join('\n')}`);
     if (earlier.length) sections.push(`（すでに出した指摘）\n${earlier.join('\n')}`);
@@ -807,7 +811,7 @@ class RealtimeChannel {
      * onHead は各要素の target まで届いた時点で呼ぶ（保留中カードの先出し用）。item.index と head.index が同じ要素を指す。
      */
     async ask(text, recentLines = [], summaryText = '', onItem, { signal, partial = false, earlier = [], recentCandidates = [], onHead } = {}) {
-        const prompt = buildRealtimePrompt(text, recentLines, summaryText, this.speakersIdentified, { partial, earlier, recentCandidates });
+        const prompt = buildRealtimePrompt(text, recentLines, summaryText, this.speakersIdentified, { partial, earlier, recentCandidates, allSpeakers: this.config.allSpeakers });
         const abort = new AbortController();
         const timing = { start: Date.now(), first: 0, heads: [] };   // LAG_LOG=1 のとき、判定の所要時間の内訳を出す
         const short = partial && this.config.earlyShortPrompt;   // 文の途中は、用語解説と回答候補だけの短い指示で速く返す

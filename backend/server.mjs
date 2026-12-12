@@ -380,6 +380,7 @@ export function createBackend({
                 selfLabels: new Set(identifiers ? [SELF_LABEL] : []), realtimeLines: [], partialRawSpeaker: undefined,
             };
 
+            if (searchParams.get('allSpeakers') === '1') console.log(`   [デモモード] 全話者に通知 [${session.id}]`);
             if (mode === 'microphone' && streamAudio && relayEnabled && geminiApiKey) {
                 session.relay = relayFactory({
                     selfIdentified: Boolean(identifiers),   // 声が未登録なら「本人」ラベルが付かない
