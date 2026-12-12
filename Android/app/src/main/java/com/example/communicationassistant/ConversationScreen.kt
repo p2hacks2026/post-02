@@ -724,7 +724,7 @@ private fun SettingsCard(
 // Figma 通知（274:455）。全体をオフにすると各項目は 40% の不透明度でオフ表示になる。
 @Composable
 private fun NotificationSettingsCard(settings: NotificationSettings, onChange: (NotificationSettings) -> Unit) {
-    SettingsCard(height = 234.dp) {
+    SettingsCard(height = 278.dp) {
         Column(Modifier.fillMaxSize().padding(top = 25.dp)) {
             SettingRow(
                 label = "通知",
@@ -736,7 +736,7 @@ private fun NotificationSettingsCard(settings: NotificationSettings, onChange: (
             Box(Modifier.padding(start = 36.dp, end = 35.dp).fillMaxWidth().height(1.dp).background(AppPalette.Coral))
             Spacer(Modifier.height(8.dp))
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                NotificationGroup.entries.forEach { group ->
+                FeedbackCategory.entries.forEach { group ->
                     SettingRow(
                         label = group.label,
                         checked = settings.enabled && settings.isOn(group),
@@ -1086,7 +1086,7 @@ internal fun FeedbackCard(item: FeedbackItem) {
     ) {
         Box(Modifier.padding(horizontal = 24.dp, vertical = 8.dp)) {
             Text(
-                category?.label ?: DefaultFeedbackLabel,
+                item.heading,
                 Modifier.align(Alignment.TopStart),
                 fontSize = 12.sp,
                 lineHeight = 16.sp,
@@ -1159,7 +1159,6 @@ private fun percent(value: Double) = "${(value * 100).roundToInt()}%"
 private val OtherSpeakerAlternate = lerp(AppPalette.Peach, AppPalette.Cream, 0.5f)
 private val SwitchOffTrack = Color(0xFF9E9E9E)
 
-private const val DefaultFeedbackLabel = "警告"
 private const val BalanceWarningPrefix = "発話の偏り  ·  "
 
 internal fun BalanceWarning.message() = BalanceWarningPrefix + detail()

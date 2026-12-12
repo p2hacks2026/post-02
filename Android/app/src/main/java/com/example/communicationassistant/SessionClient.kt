@@ -193,10 +193,13 @@ internal class SessionClient(private val baseUrl: String = DEFAULT_SERVER_URL) {
     internal fun parseFeedbackItem(entry: JSONObject): FeedbackItem? {
         val pending = entry.optBoolean("pending")
         val message = entry.optionalText("message") ?: if (pending) "" else return null
+        val rawCategory = entry.optionalText("category")
+        val category = rawCategory?.let(::feedbackCategory)
         return FeedbackItem(
-            entry.optionalText("category")?.let(::feedbackCategory),
+            category,
             message,
             target = entry.optionalText("target"),
+            subcategory = feedbackSubcategory(rawCategory, category, entry.optionalText("subcategory")),
             id = entry.optionalText("id"),
             pending = pending,
         )

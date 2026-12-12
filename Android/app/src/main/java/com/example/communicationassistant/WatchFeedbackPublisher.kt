@@ -34,7 +34,7 @@ internal class WatchFeedbackPublisher(context: Context) {
         val discrimination = result?.feedbackEntries()
             ?.lastOrNull { !it.pending && it.category?.isAlert == true && notificationSettings.allows(it) }
         val balance = result?.warning?.detail()
-            ?.takeIf { notificationSettings.allows(FeedbackItem(FeedbackCategory.Balance, it)) }
+            ?.takeIf { notificationSettings.allows(FeedbackItem(FeedbackCategory.Warning, it, subcategory = SUBCATEGORY_BALANCE)) }
         val feedback = WatchFeedback(
             speakers = result?.speakers.orEmpty().map { WatchSpeaker(speakerName(it.id), it.share, isSelf = it.id == 0) },
             warning = discrimination?.displayText() ?: balance,
