@@ -258,7 +258,8 @@ internal fun ConversationScreen(
                                     }
                                     state.history.forEach { log ->
                                         ConversationCard(
-                                            title = log.startedAt.format(ConversationDate),
+                                            date = log.startedAt.format(ConversationDate),
+                                            title = log.result.title,
                                             onClick = { selectedLogId = log.result.id },
                                         )
                                     }
@@ -302,7 +303,8 @@ internal fun ConversationScreen(
 
 @Composable
 private fun ConversationCard(
-    title: String,
+    date: String,
+    title: String?,
     onClick: () -> Unit,
 ) {
     Surface(
@@ -314,8 +316,20 @@ private fun ConversationCard(
         border = BorderStroke(1.dp, AppPalette.Coral),
         shadowElevation = 4.dp,
     ) {
-        Box(Modifier.padding(horizontal = 26.dp, vertical = 12.dp), contentAlignment = Alignment.CenterStart) {
-            Text(title, fontSize = 19.sp, lineHeight = 23.sp, fontFamily = DisplayFont)
+        // 左上に小さく日時、その下に要約 AI が付けた短いタイトル（無ければ日時だけ）
+        Column(
+            Modifier.padding(horizontal = 26.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(date, fontSize = 12.sp, lineHeight = 15.sp, fontFamily = LabelFont)
+            Text(
+                title ?: "会話の記録",
+                fontSize = 19.sp,
+                lineHeight = 23.sp,
+                fontFamily = DisplayFont,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

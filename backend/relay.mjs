@@ -419,6 +419,7 @@ const SUMMARY_SYSTEM_PROMPT = `会話の文字起こしを読み、会話の状�
 前回の要約の archived は、しばらく触れられずに要約から外した古い話題（サーバーが管理する）。新しい発言でその話題が再び出た場合だけ、同じ id で topics に戻す。それ以外は出力に含めない。
 
 【出力】
+- title: 会話全体を表す短いタイトル。日本語で15字以内、体言止め（例:「函館の夜景と週末の予定」）。会話の中心が変わったら付け直す。
 - overview: 会話全体の要約。人が読む文章として、日本語で100字程度にまとめる。前回の overview を土台に新しい発言の内容を加えて書き直し、要約から外した話題も含めて会話の始めから今までを対象にする。
 - scene: 会話の場。
   - relations: 話者ごとの本人との関係性（初対面・目上・友人など）。発言に根拠があるときだけ書き、推測で埋めない。
@@ -441,6 +442,7 @@ const SUMMARY_SYSTEM_PROMPT = `会話の文字起こしを読み、会話の状�
 const SUMMARY_SCHEMA = {
     type: Type.OBJECT,
     properties: {
+        title: { type: Type.STRING },
         overview: { type: Type.STRING },
         scene: {
             type: Type.OBJECT,
@@ -508,8 +510,8 @@ const SUMMARY_SCHEMA = {
         },
         resolved: { type: Type.ARRAY, items: { type: Type.STRING } },
     },
-    required: ['overview', 'scene', 'topics', 'terms', 'questions', 'resolved'],
-    propertyOrdering: ['overview', 'scene', 'topics', 'terms', 'questions', 'resolved'],
+    required: ['title', 'overview', 'scene', 'topics', 'terms', 'questions', 'resolved'],
+    propertyOrdering: ['title', 'overview', 'scene', 'topics', 'terms', 'questions', 'resolved'],
 };
 
 function clip(value, max = MAX_FIELD_CHARS) {
@@ -537,6 +539,7 @@ function targetKey(category, target) {
  */
 export class ConversationState {
     constructor() {
+        this.title = '';      // 会話全体の短いタイトル。クライアントの会話履歴に表示する
         this.overview = '';   // 会話全体の要約（人が読む日本語100字程度）。クライアントの「要約」欄に表示する
         this.scene = { relations: [], tone: '' };
         this.topics = [];
@@ -553,6 +556,7 @@ export class ConversationState {
      */
     applySummary(summary, { currentLine } = {}) {
         if (!summary || typeof summary !== 'object') throw new Error('要約の形式が不正です');
+        this.title = clip(summary.title, 30) || this.title;
         this.overview = clip(summary.overview, 200) || this.overview;
         const scene = summary.scene && typeof summary.scene === 'object' ? summary.scene : {};
         this.scene = {
@@ -687,6 +691,7 @@ export class ConversationState {
     /** 要約 AI に渡す前回の要約（notified は解消の判定に必要な未解消の失言・警告だけ） */
     toSummaryInput() {
         return {
+            title: this.title,
             overview: this.overview,
             scene: this.scene,
             topics: this.topics,
@@ -1101,7 +1106,7 @@ export class Relay {
                     afterMs: this.config.archiveAfterMs,
                 });
                 // 会話全体の要約（人が読む文章）をクライアントへ送信（Android の SessionResult.summary）
-                if (this.state.overview) this.onSummary?.(this.state.overview);
+                if (this.state.overview || this.state.title) this.onSummary?.(this.state.overview, this.state.title);
             } catch (error) {
                 if (signal.aborted) return;
                 // 失敗した発言は次回に回す。失敗が続いても保持する量は上限までにする
