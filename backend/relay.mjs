@@ -419,6 +419,7 @@ const SUMMARY_SYSTEM_PROMPT = `会話の文字起こしを読み、会話の状�
 前回の要約の archived は、しばらく触れられずに要約から外した古い話題（サーバーが管理する）。新しい発言でその話題が再び出た場合だけ、同じ id で topics に戻す。それ以外は出力に含めない。
 
 【出力】
+- overview: 会話全体の要約。人が読む文章として、日本語で100字程度にまとめる。前回の overview を土台に新しい発言の内容を加えて書き直し、要約から外した話題も含めて会話の始めから今までを対象にする。
 - scene: 会話の場。
   - relations: 話者ごとの本人との関係性（初対面・目上・友人など）。発言に根拠があるときだけ書き、推測で埋めない。
   - tone: 会話のトーン（くだけている・改まっている など）を短く。
@@ -440,6 +441,7 @@ const SUMMARY_SYSTEM_PROMPT = `会話の文字起こしを読み、会話の状�
 const SUMMARY_SCHEMA = {
     type: Type.OBJECT,
     properties: {
+        overview: { type: Type.STRING },
         scene: {
             type: Type.OBJECT,
             properties: {
@@ -506,8 +508,8 @@ const SUMMARY_SCHEMA = {
         },
         resolved: { type: Type.ARRAY, items: { type: Type.STRING } },
     },
-    required: ['scene', 'topics', 'terms', 'questions', 'resolved'],
-    propertyOrdering: ['scene', 'topics', 'terms', 'questions', 'resolved'],
+    required: ['overview', 'scene', 'topics', 'terms', 'questions', 'resolved'],
+    propertyOrdering: ['overview', 'scene', 'topics', 'terms', 'questions', 'resolved'],
 };
 
 function clip(value, max = MAX_FIELD_CHARS) {
@@ -535,6 +537,7 @@ function targetKey(category, target) {
  */
 export class ConversationState {
     constructor() {
+        this.overview = '';   // 会話全体の要約（人が読む日本語100字程度）。クライアントの「要約」欄に表示する
         this.scene = { relations: [], tone: '' };
         this.topics = [];
         this.terms = [];
@@ -550,6 +553,7 @@ export class ConversationState {
      */
     applySummary(summary, { currentLine } = {}) {
         if (!summary || typeof summary !== 'object') throw new Error('要約の形式が不正です');
+        this.overview = clip(summary.overview, 200) || this.overview;
         const scene = summary.scene && typeof summary.scene === 'object' ? summary.scene : {};
         this.scene = {
             relations: list(scene.relations)
@@ -683,6 +687,7 @@ export class ConversationState {
     /** 要約 AI に渡す前回の要約（notified は解消の判定に必要な未解消の失言・警告だけ） */
     toSummaryInput() {
         return {
+            overview: this.overview,
             scene: this.scene,
             topics: this.topics,
             terms: this.terms,
@@ -984,7 +989,7 @@ export class Relay {
     constructor({ onAnswer, onCard, onTiming, onSummary, liveChannel, summaryChannel, ...overrides } = {}) {
         this.config = readConfig(overrides);
         this.onAnswer = onAnswer ?? (answer => sendToApi(answer, this.config.outputUrl));
-        this.onSummary = onSummary;   // 要約 AI が生成した要約をクライアントへ送る（JSON文字列。Android の SessionResult.summary に合わせる）
+        this.onSummary = onSummary;   // 要約 AI が生成した会話全体の要約（日本語100字程度の文章）をクライアントへ送る（Android の SessionResult.summary）
         this.onTiming = onTiming;   // カードが最初に出たときの判定の内訳 (id, { askStart, first, partial })。測定ツール用
         this.onCard = onCard;       // カードの追加・更新・削除（{ id, category, target, message, pending } / { id, removed: true }）
         this.history = [];          // 判定済みの直近の発言（文脈として使う。RECENT_LINES 件まで）
@@ -1095,8 +1100,8 @@ export class Relay {
                     afterLines: this.config.archiveAfterLines,
                     afterMs: this.config.archiveAfterMs,
                 });
-                // 要約 AI の出力をクライアントへ送信（Android の SessionResult.summary として文字列で渡す）
-                this.onSummary?.(JSON.stringify(this.state));
+                // 会話全体の要約（人が読む文章）をクライアントへ送信（Android の SessionResult.summary）
+                if (this.state.overview) this.onSummary?.(this.state.overview);
             } catch (error) {
                 if (signal.aborted) return;
                 // 失敗した発言は次回に回す。失敗が続いても保持する量は上限までにする
