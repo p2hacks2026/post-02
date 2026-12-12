@@ -1162,3 +1162,28 @@ test('uses a shorter instruction without the 失言 and 敬語 rules for partial
     assert.match(EARLY_SYSTEM_PROMPT, /【途中の発言】/);
     assert.match(EARLY_SYSTEM_PROMPT, /【共通ルール】/);
 });
+
+test('shows answer candidates on the user own line only while the user is stuck recalling something', async t => {
+    t.mock.method(console, 'log', () => {});
+    const answers = [];
+    const liveChannel = {
+        async connect() {},
+        async ask(text, recent, summary, onItem) {
+            onItem({ line: 1, category: '回答候補', target: '季節は次々死んでいく', message: 'amazarashi の代表曲。' });
+            onItem({ line: 2, category: '回答候補', target: 'ルフィ', message: '主人公。' });
+            return [];
+        },
+        close() {},
+    };
+    const relay = new Relay({ apiKey: 'test-key', liveChannel, selfIdentified: true, onAnswer: (_, item) => answers.push(item.target) });
+    await relay.start();
+    relay.pending.push(
+        { speaker: '本人', text: 'amazarashiの、えー、なんだろうな', role: 'self' },
+        { speaker: '本人', text: 'ワンピース好きだよ', role: 'self' },
+    );
+    relay.wake?.();
+    await waitUntil(() => answers.length > 0);
+    await pause(20);
+    await relay.stop();
+    assert.deepEqual(answers, ['季節は次々死んでいく']);
+});

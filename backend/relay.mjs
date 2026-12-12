@@ -27,7 +27,9 @@ const MAX_RETRY_DELAY_MS = 30_000;
 const MAX_SEND_ATTEMPTS = 3;
 // 文の途中（Speechmatics の暫定結果）で先行判定する条件。対象は用語解説と回答候補だけ
 const EARLY_CATEGORIES = new Set(['用語解説', '回答候補']);
-const EARLY_MIN_CHARS = 6;           // これより短い途中結果は判定しない
+const EARLY_MIN_CHARS = 4;           // これより短い途中結果は判定しない（「曲好きとか」のような短い問いかけも拾う）
+// 本人が思い出せずに詰まっている発言。本人の行でも回答候補（言おうとしているものの候補）を出す
+const RECALL_PATTERN = /なんだろう|なんだっけ|何だっけ|出てこない|思い出せない|えーっと|あれなんて|なんて言うんだ/;
 const EARLY_MIN_GROWTH = 3;          // 前回の判定から、これだけ文字が増えたら再判定する
 const EARLY_INTERVAL_MS = 300;       // 先行判定の最小間隔（Speechmatics の途中結果と同じくらい）
 const EARLY_MAX_INFLIGHT = 3;        // 同じ文で同時に走らせる先行判定の上限（前の判定の完了を待たずに、新しく聞こえた語を判定する）
@@ -107,8 +109,10 @@ const SYSTEM_PROMPT = `会話の文字起こしを読み、「今回の発言」
 - message を正しい語の説明として書くなら、target も必ず正しい語にする（例: heard「原人」、target「原神」。target を「原人」のまま原神の説明を書かない）。
 - 以前に出した指摘の語を、別の表記で言い直した・誤認識された場合も、同じ語として再指摘しない。
 
-■ 回答候補（相手の行のみ）
-相手からの質問のうち、作品・人物・物事などの知識があれば答えやすくなるものに、答えの候補を示す。該当する質問があれば必ず出す。
+■ 回答候補（相手の行。本人の行は、思い出せずに詰まっているときだけ）
+相手からの質問のうち、作品・人物・物事などの知識があれば答えやすくなるものに、答えの候補を示す。該当する質問があれば必ず出す。迷ったら出す。
+- 明確な質問の形でなくても、本人が答えや話の続きを返すことになりそうな相手の発言は対象にする（例: amazarashi の話で「一番好きな曲は選べないんだけど」→ 本人が好きな曲を返す流れなので amazarashi の曲名、「最近おすすめのアニメないかなー」→ アニメ作品名、「〜って誰だっけ」「〜の名前なんだったかな」→ その答え）。
+- 本人が思い出せずに詰まっている発言（「なんだろうな」「出てこない」「なんだっけ」「えーっと」）は本人の行でも対象にし、本人が言おうとしているものの候補を出す（例: amazarashi の話で本人「amazarashi の、えー、なんだろうな」→ amazarashi の曲名）。本人の行では、それ以外の場合は回答候補を出さない。
 - 1候補につき1要素とし、答えが複数ありうる質問（好きな曲、おすすめなど）では2〜3件出す。target: 候補（例: キャラクター名）。message: 答えるときに使える特徴や根拠。
 - 好きなもの・おすすめを聞く質問（「好きな曲は」「曲好きとか」「どのキャラが好き」）は、答えが複数ありうる質問として2〜3件出す。
 - 答えが1つに決まる事実の質問（例:「長岡亮介って何の楽器弾いてる？」→ ギター、「〜の出身地は？」）は、正しい1件だけを出す。件数をそろえるために、質問の対象とは別の人物（例: 同じバンドの他のメンバー）の答えを出さない。
@@ -121,7 +125,7 @@ const SYSTEM_PROMPT = `会話の文字起こしを読み、「今回の発言」
 - 質問の中に出てきた語そのものは候補にしない（例:「ノエルのいいところってどこ？」の候補に「ノエル」は出さず、ノエルの長所を候補にする）。ただし「AとBのどっち？」のように選択肢を挙げる質問では、正しい選択肢1件だけを候補にする。
 - 候補は、質問が尋ねている種類の答えにする（球種を聞かれたら球種、国を聞かれたら国）。質問の対象とは別の人物や、話題に出ただけの語を候補にしない（例:「山本由伸ってどんな球が武器？」に「大谷翔平」は出さない）。
 - 選択肢を挙げる質問で、どれが正しいか確実に分からない場合は出さない。
-- 本人がすでに答えている場合は出さない。前の確認の質問への返事（「知ってるよ」「あるよ」）は、続きの質問への答えではない。
+- 本人がすでに答えている場合は出さない（本人が詰まっている場合は答えていない）。前の確認の質問への返事（「知ってるよ」「あるよ」）は、続きの質問への答えではない。
 
 ■ 失言（本人の行のみ）
 相手を傷つける、または場を悪くする発言。差別、人格攻撃、相手を見下す発言、脅し、他人の秘密や個人情報の暴露、配慮を欠く断定など。
@@ -274,7 +278,7 @@ const UNKNOWN_SPEAKER = 'UU';
 // 判定項目ごとに、指摘してよい行の話者
 const CATEGORY_SPEAKER = {
     用語解説: 'other',
-    回答候補: 'other',
+    回答候補: ['other', 'self'],   // 本人の行は、思い出せずに詰まっているときだけ（指示で限定する）
     失言: 'self',
     敬語: 'self',
 };
@@ -298,7 +302,11 @@ function speakerLabel(speaker) {
 function matchesSpeaker(raw, lines) {
     const line = lines[Number(raw?.line) - 1];
     if (!Number.isInteger(Number(raw?.line)) || !line) return false;
-    return line.role === 'any' || line.role === CATEGORY_SPEAKER[String(raw?.category ?? '').trim()];
+    const category = String(raw?.category ?? '').trim();
+    if (line.role === 'any') return true;
+    // 本人の行の回答候補は、思い出せずに詰まっている発言のときだけ
+    if (category === '回答候補' && line.role === 'self') return RECALL_PATTERN.test(String(line.text ?? ''));
+    return [CATEGORY_SPEAKER[category]].flat().includes(line.role);
 }
 
 function normalizeItem(raw) {
@@ -1001,7 +1009,8 @@ export class Relay {
         this.noteHeard(role, trimmed);
         // 解説キャッシュにある語は、AI を呼ばずにすぐ出す（本人が言った語は、知っている語として記録する）
         this.matchExplanations(speakerLabel(raw), role, trimmed);
-        if (role !== 'other' && role !== 'any') return;   // 用語解説・回答候補は相手の行だけが対象
+        // 用語解説・回答候補は相手の行が対象。本人の行は、思い出せずに詰まっているときだけ回答候補を判定する
+        if (role !== 'other' && role !== 'any' && !(role === 'self' && RECALL_PATTERN.test(trimmed))) return;
         const early = this.early;
         const inflight = [...this.earlyRuns].filter(run => !run.superseded).length;
         if (inflight >= EARLY_MAX_INFLIGHT) return;
