@@ -963,42 +963,6 @@ test('removes a pending card whose item never completes and does not duplicate c
     ], '確定後の判定は RAG を重複させない');
 });
 
-test('delivers a prefetched explanation without calling the judge AI and skips terms the user said first', async t => {
-    t.mock.method(console, 'log', () => {});
-    const cards = [];
-    const summaryChannel = {
-        async summarize() {
-            return { scene: { relations: [], tone: '' }, topics: [{ id: 't1', title: 'ブラッククローバー', status: '継続中' }], terms: [], questions: [], resolved: [] };
-        },
-    };
-    const prefetchChannel = {
-        calls: 0,
-        async predict() {
-            this.calls++;
-            return [
-                { term: 'ノエル・シルヴァ', aliases: ['ノエル'], message: '黒の暴牛の魔道士。', topic: 't1' },
-                { term: 'アスタ', aliases: [], message: '主人公。', topic: 't1' },
-            ];
-        },
-    };
-    const liveChannel = streamingLiveChannel(async () => []);
-    const relay = new Relay({
-        apiKey: 'test-key', selfIdentified: true, liveChannel, summaryChannel, prefetchChannel, summaryIntervalMs: 10,
-        onCard: card => cards.push(card), onAnswer() {},
-    });
-    await relay.start();
-    relay.onLine('S1', 'ブラクロ見てる？');
-    await waitUntil(() => relay.explanations.size === 2);
-    assert.equal(prefetchChannel.calls, 1);
-    relay.onPartial('本人', 'アスタは知ってる');
-    relay.onPartial('S1', 'ノエルが好きなんだよね');
-    await pause(20);
-    await relay.stop();
-    assert.deepEqual(cards.filter(card => !card.pending), [
-        { id: 'c1', category: '用語解説', target: 'ノエル・シルヴァ', message: '黒の暴牛の魔道士。', pending: false },
-    ]);
-});
-
 test('streams pending cards over SSE and returns them only to clients that ask for pending', async t => {
     let options;
     const request = await startServer(t, {
