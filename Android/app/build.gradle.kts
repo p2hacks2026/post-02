@@ -83,6 +83,8 @@ dependencies {
     implementation(libs.androidx.compose.ui.graphics)
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.core.ktx)
+    // activity-compose 1.8 は Fragment 1.3.0 以上を要求（lintVitalRelease の InvalidFragmentVersionForActivityResult 対策）
+    implementation(libs.androidx.fragment)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.backdrop)
     testImplementation(libs.junit)
