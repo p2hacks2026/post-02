@@ -56,7 +56,7 @@ internal fun glassHudContent(state: SessionUiState): GlassHudContent {
         null
     }
     val lines = transcriptLines(result).takeLast(TRANSCRIPT_LINES).map { it.takeLast(TRANSCRIPT_LINE_CHARS) }
-    val latest = state.liveFeedback.lastOrNull { it.category != FeedbackCategory.Balance }
+    val latest = state.liveFeedback.lastOrNull { !it.pending && it.category != FeedbackCategory.Balance }
     val category = latest?.category
     return GlassHudContent(
         status = status,

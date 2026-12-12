@@ -3,6 +3,8 @@ package com.example.communicationassistant
 import java.net.HttpURLConnection
 import java.net.URI
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -35,21 +37,79 @@ internal data class SessionResult(
     val feedbackItems: List<FeedbackItem>? = null,
 )
 
+/** 保留中のカードも feedbackItems に入れて返してもらう（#144。旧サーバーは無視する）。 */
+private const val PENDING_QUERY = "pending=1"
+
+/** SSE はサーバーが1秒ごとに送るため、これだけ届かなければ切れたとみなして繋ぎ直す。 */
+private const val EVENTS_READ_TIMEOUT_MS = 10_000
+
 internal class HttpStatusException(val code: Int, message: String) : IllegalStateException(message)
 
 internal class SessionClient(private val baseUrl: String = DEFAULT_SERVER_URL) {
     suspend fun start(enroll: Boolean, voiceProfile: String?) = request(
-        "POST", "/sessions?mode=${if (enroll) "enroll" else "microphone"}",
+        "POST", "/sessions?mode=${if (enroll) "enroll" else "microphone"}&$PENDING_QUERY",
         voiceProfile?.let { JSONObject().put("voiceProfile", JSONArray(it)).toString().toByteArray() },
         contentType = "application/json",
     )
 
     suspend fun send(id: String, sequence: Int, pcm: ByteArray) =
-        request("PUT", "/sessions/$id/audio/$sequence", pcm)
+        request("PUT", "/sessions/$id/audio/$sequence?$PENDING_QUERY", pcm)
 
-    suspend fun finish(id: String) = request("POST", "/sessions/$id/finish")
+    suspend fun finish(id: String) = request("POST", "/sessions/$id/finish?$PENDING_QUERY")
 
-    suspend fun status(id: String) = request("GET", "/sessions/$id")
+    suspend fun status(id: String) = request("GET", "/sessions/$id?$PENDING_QUERY")
+
+    /**
+     * `GET /sessions/{id}/events`（SSE, #144）。`state` は状態の全体（保留中のカードを含む）、
+     * `card` は1枚のカードの追加・更新・取り消し（取り消しは item が null）。接続が切れたら戻る。
+     * 旧サーバーでは [HttpStatusException]（404）を投げる。
+     */
+    suspend fun events(id: String, onState: (SessionResult) -> Unit, onCard: (id: String, item: FeedbackItem?) -> Unit) =
+        withContext(Dispatchers.IO) {
+            val connection = URI("$baseUrl/sessions/$id/events").toURL().openConnection() as HttpURLConnection
+            // 読み込み中の取り消しは、接続を閉じて止める
+            val closer = coroutineContext.job.invokeOnCompletion { connection.disconnect() }
+            try {
+                connection.connectTimeout = 10_000
+                connection.readTimeout = EVENTS_READ_TIMEOUT_MS
+                connection.instanceFollowRedirects = false
+                connection.setRequestProperty("Accept", "text/event-stream")
+                val code = connection.responseCode
+                if (code !in 200..299) throw HttpStatusException(code, "即時通知に接続できません (HTTP $code)")
+                connection.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                    var event = ""
+                    val data = StringBuilder()
+                    while (true) {
+                        coroutineContext.ensureActive()
+                        val line = reader.readLine() ?: break
+                        when {
+                            line.isEmpty() -> {
+                                if (data.isNotEmpty()) {
+                                    val json = JSONObject(data.toString())
+                                    when (event) {
+                                        "state" -> onState(parseResult(json))
+                                        "card" -> json.optionalText("id")?.let { cardId ->
+                                            onCard(cardId, if (json.optBoolean("removed")) null else parseFeedbackItem(json))
+                                        }
+                                    }
+                                }
+                                event = ""
+                                data.clear()
+                            }
+                            line.startsWith(":") -> Unit
+                            line.startsWith("event:") -> event = line.substringAfter(':').trim()
+                            line.startsWith("data:") -> {
+                                if (data.isNotEmpty()) data.append('\n')
+                                data.append(line.substringAfter(':').removePrefix(" "))
+                            }
+                        }
+                    }
+                }
+            } finally {
+                closer.dispose()
+                connection.disconnect()
+            }
+        }
 
     private suspend fun request(
         method: String, path: String, body: ByteArray? = null,
@@ -124,16 +184,21 @@ internal class SessionClient(private val baseUrl: String = DEFAULT_SERVER_URL) {
             partialContinues = json.optBoolean("partialContinues"),
             aiAnswer = json.optionalText("aiAnswer"),
             feedbackItems = json.optJSONArray("feedbackItems")?.let { entries ->
-                (0 until entries.length()).mapNotNull { index ->
-                    val entry = entries.optJSONObject(index) ?: return@mapNotNull null
-                    val message = entry.optionalText("message") ?: return@mapNotNull null
-                    FeedbackItem(
-                        entry.optionalText("category")?.let(::feedbackCategory),
-                        message,
-                        target = entry.optionalText("target"),
-                    )
-                }
+                (0 until entries.length()).mapNotNull { index -> entries.optJSONObject(index)?.let(::parseFeedbackItem) }
             },
+        )
+    }
+
+    /** `feedbackItems[]` の1件。本文の無いカードは、保留中（`pending`）のときだけ受け取る。 */
+    internal fun parseFeedbackItem(entry: JSONObject): FeedbackItem? {
+        val pending = entry.optBoolean("pending")
+        val message = entry.optionalText("message") ?: if (pending) "" else return null
+        return FeedbackItem(
+            entry.optionalText("category")?.let(::feedbackCategory),
+            message,
+            target = entry.optionalText("target"),
+            id = entry.optionalText("id"),
+            pending = pending,
         )
     }
 }

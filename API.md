@@ -101,6 +101,30 @@ Speechmatics と Gemini へ**実際に接続**し、それぞれの到達可否�
 - **200**: セッション状態
 - **404**: セッションが見つからない
 
+#### クエリ `pending=1`（保留中カード）
+
+`POST /sessions`・`GET /sessions/{id}`・`POST /sessions/{id}/finish`・`PUT /sessions/{id}/audio/{n}` に `pending=1` を付けると、`feedbackItems` に本文の生成待ちのカード（`pending: true`）も入れて返す。付けない場合（旧クライアント）は、本文が埋まったカードだけを返す。
+
+### 3b. `GET /sessions/{id}/events`（SSE・即時通知）
+
+状態とカードの変化を [Server-Sent Events](https://html.spec.whatwg.org/multipage/server-sent-events.html) で即時に送る。従来の `GET /sessions/{id}` の問い合わせも引き続き使える。
+
+- `Content-Type: text/event-stream`
+- `event: state`: セッション状態の全体（`pending=1` と同じく、保留中のカードを含む）。接続時に1回送り、以降は変化があれば最短 0.2 秒間隔で送る。変化がなければ1秒ごとに `: keep-alive` のコメント行を送る
+- `event: card`: カード1枚の追加・更新・取り消し。発生した時点ですぐ送る
+  - 追加・更新: `{ "id": "c1", "category": "用語解説", "target": "RAG", "message": "", "pending": true }`。同じ `id` のカードを置き換える
+  - 取り消し: `{ "id": "c1", "removed": true }`（保留中のまま本文が作られなかったカード）
+- `status` が `complete` / `failed` になったら、最後の `state` を送って接続を閉じる
+- **404**: セッションが見つからない（旧サーバーも 404 を返すため、クライアントは問い合わせだけで動作を続ける）
+
+```
+event: card
+data: {"id":"c3","category":"用語解説","target":"カイ二乗検定","message":"","pending":true}
+
+event: card
+data: {"id":"c3","category":"用語解説","target":"カイ二乗検定","message":"観測値と期待値のずれから、分類の偏りを調べる統計の検定。","pending":false}
+```
+
 ### 4. `POST /sessions/{id}/finish`
 
 録音を終了し、最終解析を開始する。
@@ -144,6 +168,7 @@ PCM 音声チャンクを 1 個送る。`sequence` は 0 から始まる連番�
   ],
   "feedbackItems": [
     {
+      "id": "c1",
       "category": "失言",
       "target": "勉強できない奴",
       "message": "学力や知識を基準にして相手を「奴」と呼ぶ発言は、侮辱的と受け取られる可能性があります。"
@@ -170,9 +195,11 @@ PCM 音声チャンクを 1 個送る。`sequence` は 0 から始まる連番�
 | `partialTranscript` | string | 認識途中の文字起こし（リアルタイム時のみ） |
 | `partialIsSelf` | boolean \| undefined | 途中の話者が本人（Self）か |
 | `voiceProfile` | string[] \| undefined | 登録された話者識別子（`complete` 時のみ） |
-| `aiAnswer` | string | Gemini の回答（直近の1件。「なし」の場合は空文字） |
+| `aiAnswer` | string | Gemini の回答（直近の1件。「なし」の場合は空文字）。本文が埋まったカードだけ |
 | `feedback` | string[] | Gemini による会話フィードバックの履歴（`「category：target:」` の後に改行して `message` を続けた文字列。target がない場合は `「category：message」`）。検出された順に保持し、重複は排除される |
 | `feedbackItems` | object[] | `feedback` と同じ内容を構造化したもの。指摘がない場合は空配列 |
+| `feedbackItems[].id` | string | カードの id（`c1`, `c2`, …）。保留中のカードは、本文が埋まると同じ `id` で更新される。旧サーバーの応答では省略される |
+| `feedbackItems[].pending` | boolean | 本文の生成待ちか。`pending=1` を付けた応答と SSE にだけ含まれ、保留中のカードは `message` が空文字。用語解説は `target` が先に分かる。通知・ウォッチ・グラスには出さない |
 | `feedbackItems[].category` | string | 判定項目名。`用語解説`（相手の発言中の語・話題の解説） / `回答候補`（相手からの質問への答えの候補） / `失言`（本人の発言） / `敬語`（本人の発言） のいずれか |
 | `feedbackItems[].target` | string | 指摘の対象。用語解説は語や話題、回答候補は候補、失言・敬語は該当発言の抜粋。旧サーバーの応答では省略される |
 | `feedbackItems[].message` | string | 指摘の説明（判定項目名と target は含まない） |
@@ -218,4 +245,4 @@ recording ──(POST /finish)──> processing ──> complete
 - アイドル状態のセッションは 5 分で破棄される。
 - 録音は最大 5 分。声の登録は 5〜30 秒。
 - 音声データは永続保存されない（Speechmatics へストリーム送信されるか、OpenAI 経路でメモリ上に一時保持されるのみ）。
-- `aiAnswer`（Gemini 機能）はサーバが `AI_API_KEY` を保持している場合のみ有効。プロンプトの判定基準に該当する発言がある場合のみコメントを返し、該当しなければ空文字を返す。検出したフィードバックはすべて `feedback` 配列と `feedbackItems` 配列に蓄積される（Gemini の出力は Structured Outputs で `category` / `target` / `message` の JSON として受け取る）。本人か相手かは Speechmatics の話者ラベルで決める（`Self` = 本人、`S1` 以降 = 相手、`UU` = 不明）。Gemini は指摘のもとになった発言の番号を返し、サーバはその発言の話者が判定項目の対象（用語解説・回答候補は相手、失言・敬語は本人）と一致する指摘だけを返す。不明の発言は判定しない。声が未登録の場合、または声の照合に失敗した場合は本人を特定できないため、全員の発言を本人・相手の両方として判定する。
+- `aiAnswer`（判定 AI）はサーバが `AI_API_KEY`（Gemini）を保持している場合のみ有効。`LLM_PROVIDER=openai` のときは `OPENAI_API_KEY` で OpenAI（Fast mode）を使う。プロンプトの判定基準に該当する発言がある場合のみコメントを返し、該当しなければ空文字を返す。検出したフィードバックはすべて `feedback` 配列と `feedbackItems` 配列に蓄積される（Gemini の出力は Structured Outputs で `category` / `target` / `message` の JSON として受け取る）。本人か相手かは Speechmatics の話者ラベルで決める（`Self` = 本人、`S1` 以降 = 相手、`UU` = 不明）。Gemini は指摘のもとになった発言の番号を返し、サーバはその発言の話者が判定項目の対象（用語解説・回答候補は相手、失言・敬語は本人）と一致する指摘だけを返す。不明の発言は判定しない。声が未登録の場合、または声の照合に失敗した場合は本人を特定できないため、全員の発言を本人・相手の両方として判定する。

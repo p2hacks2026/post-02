@@ -34,6 +34,9 @@ internal const val REALTIME_PENDING_CHUNKS = 120
 internal const val BATCH_PENDING_CHUNKS = 30
 private const val MAX_SEND_RETRIES = 2
 private const val RETRY_BACKOFF_MS = 200L
+/** 保留中のカードがこれだけ埋まらなければ消す（サーバーの取り消しが届かなかった場合など）。 */
+internal const val PENDING_TIMEOUT_MS = 10_000L
+private const val EVENTS_RETRY_MS = 1_000L
 
 internal enum class Phase {
     Idle, Connecting, Recording, Finishing, Complete, Failed;
@@ -54,17 +57,33 @@ internal data class SessionUiState(
     val serverUrl: String = DEFAULT_SERVER_URL,
     /** debug ビルドだけ設定画面で接続先を変更できる。 */
     val serverUrlEditable: Boolean = false,
+    /** 長く保留中のままで消したカードの id。保留中のまま再び届いても出さない。 */
+    val expiredPending: Set<String> = emptySet(),
 ) {
     /** 会話中に表示する通知。設定画面でオフにした種類は出さない（振り返りでは全件を表示）。 */
     val liveFeedback get() = feedback.filter(notificationSettings::allows)
 
-    fun withResult(next: SessionResult): SessionUiState {
+    /** [complete] は、保留中を含むすべてのカードがそろった状態（SSE の state）か。 */
+    fun withResult(next: SessionResult, complete: Boolean = false): SessionUiState {
         val previous = result?.takeIf { it.id == next.id }
         val retained = if (previous != null) feedback else emptyList()
+        val expired = if (previous != null) expiredPending else emptySet()
         val newWarning = next.warning?.takeUnless { it.speaker == previous?.warning?.speaker }
         val incoming = next.feedbackEntries() + listOfNotNull(newWarning?.let { FeedbackItem(FeedbackCategory.Balance, it.detail()) })
-        return copy(result = next, feedback = (retained + incoming).distinct())
+        return copy(result = next, feedback = mergeFeedback(retained, incoming, complete, expired), expiredPending = expired)
     }
+
+    /** SSE の card（1枚の追加・更新）。item が null なら保留中のカードの取り消し。 */
+    fun withCard(id: String, item: FeedbackItem?): SessionUiState = copy(
+        feedback = if (item == null) feedback.filterNot { it.id == id && it.pending }
+        else mergeFeedback(feedback, listOf(item.copy(id = id)), expired = expiredPending),
+    )
+
+    /** 長く保留中のままのカードを消す。 */
+    fun withoutPending(ids: Set<String>): SessionUiState = copy(
+        feedback = feedback.filterNot { it.pending && it.id in ids },
+        expiredPending = expiredPending + ids,
+    )
 }
 
 internal data class ConversationLog(
@@ -102,9 +121,17 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
     )
     val state = mutableState.asStateFlow()
     private var stopping: AtomicBoolean? = null
+    /** 保留中のカードを最初に見た時刻（[PENDING_TIMEOUT_MS] で消すため） */
+    private val pendingSeen = HashMap<String, Long>()
 
     init {
         mutableCurrent.value = this
+        scope.launch {
+            while (true) {
+                delay(1_000)
+                expireStalePending()
+            }
+        }
         scope.launch {
             state.collect { snapshot ->
                 val recording = snapshot.phase == Phase.Recording && !snapshot.enrolling
@@ -185,11 +212,14 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
                 val completed = result
                 mutableState.update {
                     val history = if (!enroll && completed.receivedSeconds > 0) {
-                        listOf(ConversationLog(startedAt, completed, it.feedback)) + it.history
+                        listOf(ConversationLog(startedAt, completed, it.feedback.filterNot(FeedbackItem::pending))) + it.history
                     } else {
                         it.history
                     }
-                    it.copy(phase = Phase.Complete, voiceRegistered = enroll || it.voiceRegistered, history = history)
+                    it.copy(
+                        phase = Phase.Complete, voiceRegistered = enroll || it.voiceRegistered, history = history,
+                        feedback = it.feedback.filterNot(FeedbackItem::pending),
+                    )
                 }
             } catch (error: CancellationException) {
                 throw error
@@ -232,6 +262,8 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
                 pending.close()
             }
         }
+        // サーバーからの即時通知（SSE）。旧サーバーや接続できない間は、音声送信の応答だけで更新する
+        val events = if (session.realtime && !enroll) launch(Dispatchers.IO) { listenEvents(client, session.id) } else null
         withContext(Dispatchers.IO) {
             var notifiedSpeaker: Int? = null
             uploadAudioStream(
@@ -253,6 +285,42 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
                 },
             )
         }
+        events?.cancel()
+    }
+
+    /** SSE で状態とカードを受け取る。切れたら繋ぎ直し、旧サーバー（404）なら諦める。 */
+    private suspend fun listenEvents(client: SessionClient, sessionId: String) {
+        while (true) {
+            try {
+                client.events(
+                    sessionId,
+                    onState = { result ->
+                        mutableState.update { if (it.result?.id == result.id) it.withResult(result, complete = true) else it }
+                    },
+                    onCard = { id, item ->
+                        mutableState.update { if (it.result?.id == sessionId) it.withCard(id, item) else it }
+                    },
+                )
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: HttpStatusException) {
+                if (error.code == 404 || error.code == 405) return
+            } catch (error: IOException) {
+                // 通信が切れた。少し待って繋ぎ直す
+            } catch (error: JSONException) {
+                // 形式の不正な通知。繋ぎ直して state から読み直す
+            }
+            delay(EVENTS_RETRY_MS)
+        }
+    }
+
+    private fun expireStalePending() {
+        val now = SystemClock.elapsedRealtime()
+        val pendingIds = state.value.feedback.filter(FeedbackItem::pending).mapNotNullTo(HashSet()) { it.id }
+        pendingSeen.keys.retainAll(pendingIds)
+        pendingIds.forEach { pendingSeen.putIfAbsent(it, now) }
+        val stale = pendingSeen.filterValues { now - it >= PENDING_TIMEOUT_MS }.keys.toSet()
+        if (stale.isNotEmpty()) mutableState.update { it.withoutPending(stale) }
     }
 
     fun stop() {
