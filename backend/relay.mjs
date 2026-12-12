@@ -202,7 +202,8 @@ const responseSchema = categories => ({
         propertyOrdering: ['line', 'category', 'heard', 'target', 'message', 'topic'],
     },
 });
-const RESPONSE_SCHEMA = responseSchema(FEEDBACK_CATEGORIES);
+// 引き直しは文末の判定でだけ受け付ける（途中の判定の EARLY_RESPONSE_SCHEMA には加えない）
+const RESPONSE_SCHEMA = responseSchema([...FEEDBACK_CATEGORIES, RECALL_CATEGORY]);
 const EARLY_RESPONSE_SCHEMA = responseSchema([...EARLY_CATEGORIES]);
 
 /** 従来の feedback / aiAnswer 向けの文字列表現（「カテゴリ：対象:」の後で改行して本文） */
@@ -651,6 +652,8 @@ function readConfig(overrides = {}) {
         summaryModel: openai ? openAISummaryModel() : process.env.SUMMARY_MODEL || model,   // 要約 AI のモデル（未設定ならリアルタイム AI と同じ）
         apiVersion: process.env.LIVE_API_VERSION || 'v1beta',
         summaryIntervalMs: SUMMARY_INTERVAL_MS,
+        archiveAfterLines: ARCHIVE_AFTER_LINES,
+        archiveAfterMs: ARCHIVE_AFTER_MS,
         // 解説の先読み。短い台本では当たらず呼び出しが1割増えたため、既定は止める（PREFETCH=1 で使う）
         prefetch: process.env.PREFETCH === '1',
         // 先行判定に添える直近の発言数。少ないほど AI の最初の応答が速くなる（EARLY_RECENT_LINES で調整、既定は RECENT_LINES と同じ）
@@ -1040,12 +1043,15 @@ export class Relay {
                     signal,
                 );
                 this.state.applySummary(result, { currentLine });
+                // 先読みが外した話題を使わないよう、先にアーカイブする
                 this.state.archiveStale({
                     currentLine,
                     lineTime: line => this.transcript.get(line)?.time,
                     afterLines: this.config.archiveAfterLines,
                     afterMs: this.config.archiveAfterMs,
                 });
+                this.summaryCount++;
+                this.updatePrefetch();
             } catch (error) {
                 if (signal.aborted) return;
                 // 失敗した発言は次回に回す。失敗が続いても保持する量は上限までにする
@@ -1447,27 +1453,31 @@ export class Relay {
                 const lines = this.pending.splice(0);     // 待っている間にたまった発言は、まとめて送る
                 this.judging = lines;
                 const earlier = this.earlyItems.splice(0);   // 文の途中ですでに出した指摘
+                const text = lines.map((line, index) => `[${index + 1}] ${line.speaker}: ${line.text}`).join('\n');
+                const recentLines = this.history.slice(-RECENT_LINES);
                 let attempt = 0;
                 let answer;
                 let delivered = false;
                 let failure;
                 let succeeded = false;
-                let recallId = null;   // リアルタイム AI が引き直しを求めたアーカイブの話題
+                let cards;
+                let recallId = null;   // リアルタイム AI が引き直しを求めたアーカイブの話題（#131）
                 // 引き直しの要求は利用者に届けず、アーカイブにある話題なら最初の1件だけ受け付ける
-                const onItem = item => {
-                    if (isRecall(item)) {
-                        if (!recallId && this.state.findArchived(item.target)) recallId = String(item.target).trim();
-                        return;
-                    }
-                    delivered = true;
-                    deliver(item, lines);
+                const takeRecall = item => {
+                    if (!isRecall(item)) return false;
+                    if (!recallId && this.state.findArchived(item.target)) recallId = String(item.target).trim();
+                    return true;
                 };
                 while (attempt < MAX_SEND_ATTEMPTS && !this.stopRequested) {
                     attempt++;
                     cards = this.cardTracker(lines);
                     try {
                         recallId = null;
-                        answer = await this.live.ask(text, recentLines, this.state.toPromptText(), onItem);
+                        answer = await this.live.ask(text, recentLines, this.state.toPromptText(), item => {
+                            if (takeRecall(item)) return;
+                            delivered = true;
+                            cards.onItem(item);
+                        }, { earlier, onHead: cards.onHead });
                         succeeded = true;
                         break;
                     } catch (error) {
