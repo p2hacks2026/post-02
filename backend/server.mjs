@@ -64,6 +64,9 @@ function readSessionState(session, { pending = false } = {}) {
         feedback: session.feedback ?? [],
         feedbackItems: pending ? cardItems(session) : session.feedbackItems ?? [],
         ...session.analysis,
+        // 要約 AI の要約は analysis とは別に持つ（文字起こしのたびに analysis が作り直されて消えるため）
+        ...(session.summaryJson ? { summary: session.summaryJson } : {}),
+        ...(session.summaryTitle ? { title: session.summaryTitle } : {}),
     };
 }
 
@@ -400,10 +403,11 @@ export function createBackend({
                         }
                         session.aiAnswer = item;   // 直近の検出も aiAnswer に残す（後方互換）
                     },
-                    // 要約 AI の出力をセッション状態に保存。readState() の ...session.analysis で Android に送られる
-                    onSummary(summaryJson) {
-                        session.analysis = session.analysis || {};
-                        session.analysis.summary = summaryJson;
+                    // 要約 AI の出力をセッション状態に保存。readState() が summary として Android に送る
+                    onSummary(summaryJson, title) {
+                        if (summaryJson) session.summaryJson = summaryJson;
+                        if (title) session.summaryTitle = title;
+                        notify(session, 'state');
                     },
                     // 保留中カードの先出しと、同じ id での更新・削除（SSE ですぐ通知する）
                     onCard(card) {

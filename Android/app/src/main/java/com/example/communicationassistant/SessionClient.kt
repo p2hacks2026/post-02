@@ -41,6 +41,8 @@ internal data class SessionResult(
     val aiAnswer: String? = null,
     /** `feedbackItems`。旧サーバーなど項目が無い応答では null。 */
     val feedbackItems: List<FeedbackItem>? = null,
+    /** 要約 AI が付けた会話の短いタイトル。まだ無いときは null。 */
+    val title: String? = null,
 )
 
 /** 保留中のカードも feedbackItems に入れて返してもらう（#144。旧サーバーは無視する）。 */
@@ -179,6 +181,7 @@ internal class SessionClient(private val baseUrl: String = DEFAULT_SERVER_URL) {
                 )
             },
             summary = (json.opt("summary") as? String)?.trim()?.takeIf { it.isNotEmpty() },
+            title = json.optionalText("title"),
             feedback = json.optJSONArray("feedback")?.let { entries ->
                 List(entries.length()) { entries.opt(it) as? String }
                     .mapNotNull { it?.trim()?.takeIf(String::isNotEmpty) }
