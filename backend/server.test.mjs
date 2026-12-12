@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import test from 'node:test';
 import { setTimeout as pause } from 'node:timers/promises';
 import { BYTES_PER_SECOND, summarize, wav } from './analysis.mjs';
-import { JsonArrayStreamParser, Relay, speakerRole } from './relay.mjs';
+import { ARCHIVE_AFTER_LINES, ConversationState, EARLY_SYSTEM_PROMPT, JsonArrayStreamParser, RECENT_LINES, Relay, SUMMARY_LIMITS, buildRealtimePrompt, speakerRole } from './relay.mjs';
 import { createBackend, getBackendMode } from './server.mjs';
 import { openSpeechmatics } from './speechmatics.mjs';
 
@@ -229,6 +229,379 @@ test('returns feedbackItems alongside feedback and aiAnswer', async t => {
     assert.equal(data.aiAnswer, '用語解説：RAM:\nコンピューターの作業用メモリです。');
 });
 
+// ========== 要約 AI とリアルタイム AI（#130） ==========
+async function waitUntil(check, tries = 300) {
+    for (let attempt = 0; !check() && attempt < tries; attempt++) await pause(10);
+}
+
+const emptySummary = () => ({ scene: { relations: [], tone: '' }, topics: [], terms: [], questions: [], resolved: [] });
+
+function summaryMock(handler) {
+    const calls = [];
+    return {
+        calls,
+        async summarize(previous, lines, options) {
+            calls.push({ previous, lines });
+            return handler({ previous, lines, options, count: calls.length });
+        },
+    };
+}
+
+function realtimeMock(handler) {
+    const asks = [];
+    return {
+        asks,
+        async connect() {},
+        close() {},
+        async ask(text, recentLines, summaryText, onItem) {
+            asks.push({ text, recentLines, summaryText });
+            const items = handler({ text, recentLines, summaryText, count: asks.length }) ?? [];
+            items.forEach(item => onItem(item));
+            return items;
+        },
+    };
+}
+
+test('answers an elliptical question whose topic has left the recent window by using the summary', async t => {
+    t.mock.method(console, 'log', () => {});
+    const answers = [];
+    const summaryChannel = summaryMock(() => ({
+        ...emptySummary(),
+        topics: [{ id: 't1', title: 'キャンディキャンディ', summary: 'S1 が好きなキャラを本人に聞いている。', status: '継続中', startLine: 1 }],
+        terms: [{ term: 'キャンディキャンディ', kind: '作品', topic: 't1', speaker: 'S1' }],
+        questions: [{ asker: 'S1', topic: 't1', question: 'キャンディキャンディのキャラの中で誰が好き？', condition: '', status: '未回答' }],
+    }));
+    // 要約に話題があるときだけ省略質問に答えられる、という判定を模す
+    const liveChannel = realtimeMock(({ text, summaryText }) => (
+        text.includes('女の子のキャラの中だと') && summaryText.includes('キャンディキャンディ')
+            ? [{ line: 1, category: '回答候補', target: 'キャンディ', message: '主人公の女の子。', topic: 't1' }]
+            : []
+    ));
+    const relay = new Relay({ apiKey: 'test-key', selfIdentified: true, liveChannel, summaryChannel, summaryIntervalMs: 10, onAnswer: (_, item) => answers.push(item) });
+    await relay.start();
+    relay.onLine('S1', 'キャンディキャンディのキャラの中で誰が好き？');
+    await waitUntil(() => relay.state.topics.length > 0);
+    const chat = RECENT_LINES + 5;
+    for (let i = 1; i <= chat; i++) relay.onLine(i % 2 ? '本人' : 'S1', `雑談${i}`);
+    await waitUntil(() => liveChannel.asks.at(-1).text.includes(`雑談${chat}`));
+    relay.onLine('S1', '女の子のキャラの中だと？');
+    await waitUntil(() => answers.length > 0);
+    await relay.stop();
+
+    const last = liveChannel.asks.at(-1);
+    assert.equal(last.text, '[1] S1: 女の子のキャラの中だと？');
+    assert.equal(last.recentLines.length, RECENT_LINES);
+    assert.equal(last.recentLines.some(line => line.includes('キャンディキャンディ')), false, '話題は直近の窓から外れている');
+    assert.match(last.summaryText, /t1「キャンディキャンディ」/);
+    assert.match(last.summaryText, /キャンディキャンディのキャラの中で誰が好き？/);
+    assert.deepEqual(answers, [{ category: '回答候補', target: 'キャンディ', message: '主人公の女の子。' }]);
+});
+
+test('explains a topic that started before the recent window once and does not explain it again', async t => {
+    t.mock.method(console, 'log', () => {});
+    const answers = [];
+    const summaryChannel = summaryMock(() => ({
+        ...emptySummary(),
+        topics: [{ id: 't1', title: 'イスラエルの総選挙', summary: '連立と議席が焦点。', status: '継続中', startLine: 1 }],
+    }));
+    // 毎回、言い回しを変えて同じ話題を解説しようとする
+    const liveChannel = realtimeMock(({ count }) => [
+        { line: 1, category: '用語解説', target: 'イスラエルの総選挙', message: `説明${count}。`, topic: 't1' },
+    ]);
+    const relay = new Relay({ apiKey: 'test-key', selfIdentified: true, liveChannel, summaryChannel, summaryIntervalMs: 10, onAnswer: (_, item) => answers.push(item) });
+    await relay.start();
+    relay.onLine('S1', 'ネタニヤフが連立を組めるかが焦点だね');
+    await waitUntil(() => answers.length > 0 && relay.state.topics.length > 0);
+    const chat = RECENT_LINES + 5;
+    for (let i = 1; i <= chat; i++) relay.onLine('S1', `議席の話${i}`);
+    await waitUntil(() => liveChannel.asks.at(-1).text.includes(`議席の話${chat}`));
+    relay.onLine('S1', '結局どの党が勝ちそう？');
+    await waitUntil(() => liveChannel.asks.at(-1).text.includes('結局'));
+    await pause(20);
+    await relay.stop();
+
+    assert.deepEqual(answers, [{ category: '用語解説', target: 'イスラエルの総選挙', message: '説明1。' }]);
+    assert.deepEqual(relay.state.notified, [{ category: '用語解説', target: 'イスラエルの総選挙', topic: 't1' }]);
+    assert.match(liveChannel.asks.at(-1).summaryText, /【通知済み】.*\n- 用語解説: イスラエルの総選挙（話題 t1）/);
+});
+
+test('does not flag a slip again after it was resolved by an apology', async t => {
+    t.mock.method(console, 'log', () => {});
+    const answers = [];
+    const summaryChannel = summaryMock(({ previous, lines }) => ({
+        ...emptySummary(),
+        resolved: previous.notified.some(item => item.category === '失言') && lines.some(line => line.includes('ごめん')) ? ['頭悪いね'] : [],
+    }));
+    const liveChannel = realtimeMock(({ text, count }) => (
+        text.includes('頭悪い') ? [{ line: 1, category: '失言', target: '頭悪いね', message: `見下す発言${count}。` }] : []
+    ));
+    const relay = new Relay({ apiKey: 'test-key', selfIdentified: true, liveChannel, summaryChannel, summaryIntervalMs: 10, onAnswer: (_, item) => answers.push(item) });
+    await relay.start();
+    relay.onLine('本人', 'RAG も知らないの？頭悪いね');
+    await waitUntil(() => answers.length > 0);
+    relay.onLine('本人', 'さっきはごめん、言いすぎた');
+    await waitUntil(() => relay.state.notified[0]?.resolved === true);
+    relay.onLine('本人', '頭悪いねって言ったのは冗談だよ');
+    await waitUntil(() => liveChannel.asks.length >= 3);
+    await pause(20);
+    await relay.stop();
+
+    assert.equal(answers.length, 1);
+    assert.equal(relay.state.notified[0].resolved, true);
+    assert.match(liveChannel.asks.at(-1).summaryText, /- 失言: 頭悪いね（解消済み）/);
+});
+
+test('keeps the realtime prompt within a fixed size however long the conversation gets', async t => {
+    t.mock.method(console, 'log', () => {});
+    const long = word => word.repeat(200);
+    // 上限を大きく超える要約を返しても、件数と長さは切り詰められる
+    const summaryChannel = summaryMock(({ count }) => ({
+        scene: { relations: Array.from({ length: 20 }, (_, i) => ({ speaker: `S${i}`, relation: long('友') })), tone: long('く') },
+        topics: Array.from({ length: 30 }, (_, i) => ({ id: `t${count}-${i}`, title: long('題'), summary: long('要'), status: i % 3 ? '継続中' : '終了', startLine: i + 1 })),
+        terms: Array.from({ length: 50 }, (_, i) => ({ term: `${long('語')}${i}`, kind: '作品', topic: `t${i}`, speaker: 'S1' })),
+        questions: Array.from({ length: 20 }, (_, i) => ({ asker: 'S1', topic: `t${i}`, question: long('問'), condition: long('条'), status: '未回答' })),
+        resolved: [],
+    }));
+    const liveChannel = realtimeMock(({ count }) => Array.from({ length: 5 }, (_, k) => ({ line: 1, category: '用語解説', target: `語${count}-${k}`, message: long('説') })));
+    const relay = new Relay({ apiKey: 'test-key', selfIdentified: true, liveChannel, summaryChannel, summaryIntervalMs: 5, onAnswer: () => {} });
+    await relay.start();
+    const lengths = [];
+    for (let round = 1; round <= 6; round++) {
+        for (let i = 1; i <= 20; i++) relay.onLine('S1', `${round}-${i} ${long('話')}`);
+        await waitUntil(() => !relay.pending.length && liveChannel.asks.at(-1).text.includes(`${round}-20 `));
+        await waitUntil(() => summaryChannel.calls.length >= round && !relay.summaryRunning);
+        const last = liveChannel.asks.at(-1);
+        lengths.push(buildRealtimePrompt('', last.recentLines, last.summaryText).length);
+    }
+    await relay.stop();
+
+    const topics = relay.state.topics;
+    assert.ok(topics.filter(item => item.status === '継続中').length <= SUMMARY_LIMITS.activeTopics);
+    assert.ok(topics.filter(item => item.status === '終了').length <= SUMMARY_LIMITS.endedTopics);
+    assert.equal(relay.state.terms.length, SUMMARY_LIMITS.terms);
+    assert.equal(relay.state.questions.length, SUMMARY_LIMITS.questions);
+    assert.equal(relay.state.notified.length, SUMMARY_LIMITS.notified);
+    assert.ok(liveChannel.asks.every(ask => ask.recentLines.length <= RECENT_LINES));
+    // 発言 120 行・指摘 20 件超でも、文脈部分は一定の上限（直近 20 行 + 上限付きの要約）に収まる
+    assert.ok(Math.max(...lengths) < 20_000, `prompt lengths: ${lengths.join(', ')}`);
+    assert.ok(lengths.at(-1) <= lengths.at(2) * 1.1, `prompt should stop growing: ${lengths.join(', ')}`);
+});
+
+test('judges without waiting for the summary and runs at most one summary at a time', async t => {
+    t.mock.method(console, 'log', () => {});
+    const answers = [];
+    // 終わらない要約（中止されたときだけ抜ける）
+    const summaryChannel = summaryMock(({ options }) => new Promise((_, reject) => {
+        options.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+    }));
+    const liveChannel = realtimeMock(({ count }) => [{ line: 1, category: '用語解説', target: `語${count}`, message: '説明。' }]);
+    const relay = new Relay({ apiKey: 'test-key', selfIdentified: true, liveChannel, summaryChannel, summaryIntervalMs: 10, onAnswer: (_, item) => answers.push(item) });
+    await relay.start();
+    for (let i = 1; i <= 3; i++) {
+        relay.onLine('S1', `発言${i}`);
+        await waitUntil(() => answers.length >= i);
+        await pause(30);
+    }
+    const startedAt = Date.now();
+    await relay.stop();
+
+    assert.equal(answers.length, 3);
+    assert.equal(summaryChannel.calls.length, 1, '実行中の要約があるあいだは次の要約を呼ばない');
+    assert.ok(Date.now() - startedAt < 1_000, 'stop は実行中の要約を打ち切って終わる');
+});
+
+test('does not call the summary while nobody speaks and keeps the session going after a summary failure', async t => {
+    t.mock.method(console, 'log', () => {});
+    const errorLogs = [];
+    t.mock.method(console, 'error', (...args) => errorLogs.push(args.join(' ')));
+    const summaryChannel = summaryMock(({ count }) => {
+        if (count === 1) throw new Error('summary down');
+        return { ...emptySummary(), topics: [{ id: 't1', title: '挨拶', summary: '挨拶を交わした。', status: '継続中', startLine: 1 }] };
+    });
+    const liveChannel = realtimeMock(() => []);
+    const relay = new Relay({ apiKey: 'test-key', selfIdentified: true, liveChannel, summaryChannel, summaryIntervalMs: 10 });
+    await relay.start();
+    await pause(80);
+    assert.equal(summaryChannel.calls.length, 0, '発言がない間は要約を呼ばない');
+
+    relay.onLine('S1', 'こんにちは');
+    await waitUntil(() => errorLogs.some(message => message.includes('要約失敗')));
+    relay.onLine('S1', '元気？');
+    await waitUntil(() => liveChannel.asks.length >= 2 && relay.state.topics.length > 0);
+    await relay.stop();
+
+    assert.match(errorLogs.find(message => message.includes('要約失敗')), /summary down.*前回の要約を使い続けます/);
+    assert.equal(liveChannel.asks.length, 2, '要約の失敗後も判定は続く');
+    assert.deepEqual(summaryChannel.calls[1].lines, ['[#1] S1: こんにちは', '[#2] S1: 元気？'], '失敗した発言は次の要約に回す');
+    assert.equal(relay.state.topics[0].title, '挨拶');
+});
+
+test('caps every section of the conversation state and renders it for the prompt', () => {
+    const state = new ConversationState();
+    for (let i = 1; i <= 25; i++) state.recordNotified({ category: '用語解説', target: `語${i}` });
+    state.recordNotified({ category: '敬語', target: '参られた' });
+    state.applySummary({ ...emptySummary(), scene: { relations: [{ speaker: 'S1', relation: '先輩' }], tone: '改まっている' }, resolved: ['参られた'] });
+    assert.equal(state.notified.length, SUMMARY_LIMITS.notified);
+    assert.equal(state.notified.at(-1).resolved, true);
+    assert.deepEqual(state.toSummaryInput().notified, []);
+    const text = state.toPromptText();
+    assert.match(text, /【場】\n関係性: S1=先輩\nトーン: 改まっている/);
+    assert.match(text, /- 敬語: 参られた（解消済み）/);
+    assert.doesNotMatch(text, /語1（/);
+    assert.throws(() => state.applySummary(null), /要約の形式が不正です/);
+});
+
+// ========== 古い話題のアーカイブと引き直し（#131） ==========
+// 前回の要約をそのまま返し、最初の質問でだけ話題 t1 を作る要約 AI（アーカイブした話題は前回の要約に含まれないため戻らない）
+function archivingSummaryMock() {
+    return summaryMock(({ previous, lines }) => {
+        if (!previous.topics.length && !previous.archived.length && lines.some(line => line.includes('キャンディキャンディ'))) {
+            return {
+                ...emptySummary(),
+                topics: [{ id: 't1', title: 'キャンディキャンディ', summary: 'S1 が好きなキャラを本人に聞いている。', status: '継続中', startLine: 1, lastLine: 1 }],
+                terms: [{ term: 'キャンディキャンディ', kind: '作品', topic: 't1', speaker: 'S1' }],
+                questions: [{ asker: 'S1', topic: 't1', question: 'キャンディキャンディのキャラの中で誰が好き？', condition: '', status: '未回答' }],
+            };
+        }
+        return { ...emptySummary(), topics: previous.topics, terms: previous.terms, questions: previous.questions };
+    });
+}
+
+async function archiveCandyTopic(relay, chat = 12) {
+    relay.onLine('S1', 'キャンディキャンディのキャラの中で誰が好き？');
+    await waitUntil(() => relay.state.topics.length > 0);
+    for (let i = 1; i <= chat; i++) relay.onLine(i % 2 ? '本人' : 'S1', `雑談${i}`);
+    await waitUntil(() => relay.state.archived.length > 0 && !relay.pending.length);
+}
+
+test('recalls an archived topic to answer an elliptical question about it', async t => {
+    t.mock.method(console, 'log', () => {});
+    const answers = [];
+    const elliptical = '女の子のキャラの中だと？';
+    // 要約に詳細がなければ引き直しを求め、元の発言が足されたら回答候補を出す、という判定を模す
+    const liveChannel = realtimeMock(({ text, summaryText }) => {
+        if (!text.includes(elliptical)) return [];
+        if (summaryText.includes('[#1] S1: キャンディキャンディのキャラの中で誰が好き？')) {
+            return [{ line: 1, category: '回答候補', target: 'キャンディ', message: '主人公の女の子。', topic: 't1' }];
+        }
+        return summaryText.includes('t1「キャンディキャンディ」') ? [{ line: 1, category: '引き直し', target: 't1', message: '省略された質問の対象がアーカイブにある。' }] : [];
+    });
+    const relay = new Relay({ apiKey: 'test-key', selfIdentified: true, liveChannel, summaryChannel: archivingSummaryMock(), summaryIntervalMs: 10, archiveAfterLines: 10, onAnswer: (_, item) => answers.push(item) });
+    await relay.start();
+    await archiveCandyTopic(relay);
+    relay.onLine('S1', elliptical);
+    await waitUntil(() => answers.length > 0);
+    await relay.stop();
+
+    // 話題は要約から外れ、見出しだけが残っている
+    assert.deepEqual(relay.state.topics, []);
+    assert.deepEqual(relay.state.terms, []);
+    assert.deepEqual(relay.state.questions, []);
+    const asks = liveChannel.asks.filter(ask => ask.text.includes(elliptical));
+    assert.equal(asks.length, 2, '引き直して、もう一度だけ判定する');
+    assert.match(asks[0].summaryText, /【アーカイブ】.*\n- t1「キャンディキャンディ」（#1〜#1）$/);
+    assert.doesNotMatch(asks[0].summaryText, /【話題】|誰が好き/);
+    assert.doesNotMatch(asks[1].summaryText, /【アーカイブ】/);
+    assert.match(asks[1].summaryText, /【引き直した話題】\n- t1「キャンディキャンディ」: .*\n {2}語: キャンディキャンディ\n {2}質問: キャンディキャンディのキャラの中で誰が好き？\n {2}元の発言:\n {2}\[#1\] S1: キャンディキャンディのキャラの中で誰が好き？/);
+    assert.equal(asks[1].text, asks[0].text);
+    assert.deepEqual(asks[1].recentLines, asks[0].recentLines);
+    // 引き直しの要求そのものは利用者に届かない
+    assert.deepEqual(answers, [{ category: '回答候補', target: 'キャンディ', message: '主人公の女の子。' }]);
+});
+
+test('recalls at most once per judgment and ignores a recall for a topic that is not archived', async t => {
+    t.mock.method(console, 'log', () => {});
+    const answers = [];
+    // 何度でも引き直しを求める判定（2回目も、存在しない話題も）
+    const liveChannel = realtimeMock(({ text }) => (
+        text.includes('さっきの') ? [{ line: 1, category: '引き直し', target: 't1', message: '再要求。' }, { line: 1, category: '引き直し', target: 't9', message: '別の話題。' }]
+            : text.includes('知らない話') ? [{ line: 1, category: '引き直し', target: 't9', message: 'アーカイブにない話題。' }]
+                : []
+    ));
+    const relay = new Relay({ apiKey: 'test-key', selfIdentified: true, liveChannel, summaryChannel: archivingSummaryMock(), summaryIntervalMs: 10, archiveAfterLines: 10, onAnswer: (_, item) => answers.push(item) });
+    await relay.start();
+    await archiveCandyTopic(relay);
+    relay.onLine('S1', 'さっきの話だけど');
+    await waitUntil(() => liveChannel.asks.filter(ask => ask.text.includes('さっきの')).length >= 2);
+    relay.onLine('S1', '知らない話だけど');
+    await waitUntil(() => liveChannel.asks.some(ask => ask.text.includes('知らない話')));
+    relay.onLine('S1', 'おしまい');
+    await waitUntil(() => liveChannel.asks.some(ask => ask.text.includes('おしまい')));
+    await pause(30);
+    await relay.stop();
+
+    assert.equal(liveChannel.asks.filter(ask => ask.text.includes('さっきの')).length, 2, '引き直しは1回の判定につき1回まで');
+    assert.equal(liveChannel.asks.filter(ask => ask.text.includes('知らない話')).length, 1, 'アーカイブにない話題は引き直さない');
+    assert.deepEqual(answers, []);
+});
+
+test('keeps an ordinary judgment to one request that delivers each item as soon as it streams', async t => {
+    t.mock.method(console, 'log', () => {});
+    const answers = [];
+    const asks = [];
+    let releaseAsk;
+    // 指摘を1件流したあと、応答の完了を待たせる
+    const liveChannel = {
+        async connect() {},
+        close() {},
+        async ask(text, recentLines, summaryText, onItem) {
+            asks.push({ text, summaryText });
+            onItem({ line: 1, category: '用語解説', target: `語${asks.length}`, message: '説明。' });
+            await new Promise(resolve => { releaseAsk = resolve; });
+            return [];
+        },
+    };
+    const relay = new Relay({ apiKey: 'test-key', selfIdentified: true, liveChannel, summaryChannel: archivingSummaryMock(), summaryIntervalMs: 10, onAnswer: (_, item) => answers.push(item) });
+    await relay.start();
+    relay.onLine('S1', 'キャンディキャンディのキャラの中で誰が好き？');
+    await waitUntil(() => answers.length > 0);
+    assert.equal(answers.length, 1, '応答の完了を待たずに届く');
+    await waitUntil(() => relay.state.topics.length > 0);
+    releaseAsk();
+    relay.onLine('S1', '次の話');
+    await waitUntil(() => answers.length > 1);
+    releaseAsk();
+    await relay.stop();
+
+    assert.equal(asks.length, 2, '引き直しがなければ1回の判定につき1回だけ送る');
+    assert.equal(relay.state.archived.length, 0);
+    assert.doesNotMatch(asks.at(-1).summaryText, /【アーカイブ】|【引き直した話題】/);
+});
+
+test('archives topics untouched for a set number of lines or time and restores one that returns', () => {
+    const state = new ConversationState();
+    state.applySummary({
+        ...emptySummary(),
+        topics: [
+            { id: 't1', title: '古い話題', summary: '要旨1。', status: '終了', startLine: 1, lastLine: 3 },
+            { id: 't2', title: '少し前の話題', summary: '要旨2。', status: '継続中', startLine: 4, lastLine: 30 },
+            { id: 't3', title: '今の話題', summary: '要旨3。', status: '継続中', startLine: 31 },
+        ],
+        terms: [{ term: '古い語', kind: '作品', topic: 't1', speaker: 'S1' }, { term: '今の語', kind: '人物', topic: 't3', speaker: 'S1' }],
+        questions: [{ asker: 'S1', topic: 't1', question: '古い質問？', condition: '', status: '未回答' }],
+    }, { currentLine: 45 });
+    assert.equal(state.topics.find(item => item.id === 't3').lastLine, 45, 'lastLine がなければ今も触れているとみなす');
+
+    // 行数: t1 は 42 行、t2 は 15 行触れていない。時間: t2 の最後の発言は 4 分前
+    const times = { 3: 0, 30: 0, 45: 4 * 60_000 };
+    assert.deepEqual(state.archiveStale({ currentLine: 45, afterLines: ARCHIVE_AFTER_LINES, now: 4 * 60_000, lineTime: line => times[line] ?? 4 * 60_000 }), ['t1', 't2']);
+    assert.deepEqual(state.topics.map(item => item.id), ['t3']);
+    assert.deepEqual(state.terms.map(item => item.term), ['今の語']);
+    assert.deepEqual(state.questions, []);
+    assert.deepEqual(state.archived[0], { id: 't1', title: '古い話題', summary: '要旨1。', startLine: 1, lastLine: 3, terms: ['古い語'], questions: ['古い質問？'] });
+    assert.deepEqual(state.toSummaryInput().archived, [{ id: 't1', title: '古い話題' }, { id: 't2', title: '少し前の話題' }]);
+    assert.match(state.toPromptText(), /【アーカイブ】.*\n- t1「古い話題」（#1〜#3）\n- t2「少し前の話題」（#4〜#30）$/);
+    assert.doesNotMatch(state.toPromptText({ archive: false }), /アーカイブ/);
+    const transcript = { 1: 'S1: 最初', 2: '本人: 返事', 3: 'S1: 締め' };
+    assert.equal(state.recallText('t1', line => transcript[line]), '【引き直した話題】\n- t1「古い話題」: 要旨1。\n  語: 古い語\n  質問: 古い質問？\n  元の発言:\n  [#1] S1: 最初\n  [#2] 本人: 返事\n  [#3] S1: 締め');
+    assert.equal(state.recallText('t9', () => 'x'), '');
+
+    // 話題が再び出たら同じ id で要約に戻り、アーカイブから外れる
+    state.applySummary({ ...emptySummary(), topics: [{ id: 't1', title: '古い話題', summary: '再開。', status: '継続中', startLine: 1, lastLine: 46 }] }, { currentLine: 46 });
+    assert.deepEqual(state.archived.map(item => item.id), ['t2']);
+    assert.equal(state.archiveStale({ currentLine: 46, now: 4 * 60_000, lineTime: () => 4 * 60_000 }).length, 0);
+});
+
 test('describes Gemini as active only when both realtime API keys are configured', () => {
     assert.equal(getBackendMode({
         speechmaticsKey: 'speechmatics-key', geminiKey: 'gemini-key', openAIKey: undefined,
@@ -239,6 +612,12 @@ test('describes Gemini as active only when both realtime API keys are configured
     assert.equal(getBackendMode({
         speechmaticsKey: undefined, geminiKey: 'gemini-key', openAIKey: undefined,
     }), 'デモのみ');
+    assert.equal(getBackendMode({
+        speechmaticsKey: 'speechmatics-key', geminiKey: 'openai-key', openAIKey: 'openai-key', judge: 'OpenAI',
+    }), 'Speechmatics Realtime / 判定AI OpenAI');
+    assert.equal(getBackendMode({
+        speechmaticsKey: 'speechmatics-key', geminiKey: undefined, openAIKey: undefined, judge: 'OpenAI',
+    }), 'Speechmatics Realtime (OpenAI無効)');
 });
 
 test('stops the Gemini relay when a microphone session finishes without audio', async t => {
@@ -357,7 +736,7 @@ test('streams partial and final Japanese transcripts to Android before recording
     assert.deepEqual(relayLines, []);
     const firstLine = (await request('GET', path)).data.segments[0];
     upstream.receive({ message: 'AddPartialTranscript', metadata: { transcript: '皆さん' } });
-    assert.equal((await request('GET', path)).data.partialTranscript, 'こんにちは皆さん');
+    { const partial = (await request('GET', path)).data; assert.equal(partial.partialTranscript, '皆さん'); assert.equal(partial.partialSpeaker, 1); assert.equal(partial.partialContinues, true); }
     upstream.receive({
         message: 'AddTranscript', metadata: { end_time: 0.5 },
         results: [word('S1', '皆さん', 0.375, 0.5)],
@@ -572,4 +951,365 @@ test('reports a failed final analysis instead of silently marking it complete', 
     const final = await waitFor(request, path, result => result.status === 'failed');
     assert.equal(final.analyzedSeconds, 0);
     assert.match(final.error, /文字起こし/);
+});
+
+test('judges terms and answer candidates on a partial sentence, then lets the final sentence add a new explanation', async t => {
+    t.mock.method(console, 'log', () => {});
+    const answers = [];
+    const calls = [];
+    const liveChannel = {
+        async connect() {},
+        async ask(text, recent, summary, onItem, options = {}) {
+            calls.push({ text, options });
+            if (options.partial) {
+                // 失言は先行判定では出さない
+                onItem({ line: 1, category: '用語解説', target: 'RAG', message: '検索で回答を補う手法。' });
+                onItem({ line: 1, category: '失言', target: 'ばか', message: '見下す発言。' });
+            } else {
+                onItem({ line: 1, category: '用語解説', target: 'RAG', message: '検索で回答を補う手法。' });
+                onItem({ line: 1, category: '用語解説', target: 'LangChain', message: 'LLM アプリの開発ライブラリ。' });
+            }
+            return [];
+        },
+        close() {},
+    };
+    const relay = new Relay({ apiKey: 'test-key', selfIdentified: true, liveChannel, onAnswer: (_, item) => answers.push(item.target) });
+    await relay.start();
+    relay.onPartial('S1', 'RAG ってどう');                     // 6文字以上だが、短すぎる増分は送らない
+    for (let attempt = 0; calls.length === 0 && attempt < 150; attempt++) await pause(10);
+    await pause(20);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].options.partial, true);
+    assert.deepEqual(answers, ['RAG']);
+    relay.onPartial('S1', 'RAG ってどういうものか知ってますか');   // 間隔が短いので送らない
+    relay.onPartial('本人', 'RAG ってどういうものか知っていますか？だけど');   // 本人の行は対象外
+    await pause(20);
+    assert.equal(calls.length, 1);
+
+    relay.onLine('S1', 'RAG ってどういうものか知ってますか。LangChain でも使えます。');
+    for (let attempt = 0; calls.length < 2 && attempt < 150; attempt++) await pause(10);
+    await pause(20);
+    await relay.stop();
+    assert.equal(calls.length, 2);
+    assert.ok(!calls[1].options.partial);
+    assert.equal(calls[1].options.earlier.length, 1);
+    assert.match(calls[1].options.earlier[0], /RAG/);
+    assert.deepEqual(answers, ['RAG', 'LangChain']);
+});
+
+test('keeps a running partial judgment after the sentence is confirmed, but only for term explanations', async t => {
+    t.mock.method(console, 'log', () => {});
+    const answers = [];
+    let releasePartial;
+    const gate = new Promise(resolve => { releasePartial = resolve; });
+    let partialStarted = false;
+    const liveChannel = {
+        async connect() {},
+        async ask(text, recent, summary, onItem, options = {}) {
+            if (options.partial) {
+                partialStarted = true;
+                await gate;
+                onItem({ line: 1, category: '回答候補', target: 'ルフィ', message: '主人公。' });
+                onItem({ line: 1, category: '用語解説', target: 'ゾロ', message: '剣士。' });
+                assert.equal(options.signal.aborted, false, 'a confirmed sentence must not cancel the partial judgment');
+            }
+            return [];
+        },
+        close() {},
+    };
+    const relay = new Relay({ apiKey: 'test-key', selfIdentified: true, liveChannel, onAnswer: (_, item) => answers.push(`${item.category}:${item.target}`) });
+    await relay.start();
+    relay.onPartial('S1', 'ワンピースのキャラで好きなのは');
+    for (let attempt = 0; !partialStarted && attempt < 150; attempt++) await pause(10);
+    relay.onLine('S1', 'ワンピースのキャラで好きなのは誰？');
+    await pause(30);
+    releasePartial();
+    await pause(50);
+    await relay.stop();
+    assert.deepEqual(answers, ['用語解説:ゾロ']);
+});
+
+test('passes the head of each streamed item to onHead before its message arrives', () => {
+    const parser = new JsonArrayStreamParser();
+    const json = JSON.stringify([
+        { line: 1, category: '用語解説', heard: 'スコヴィル', target: 'スコ"ヴィラン', message: '長い説明', topic: '' },
+        { line: 2, category: '回答候補', heard: '', target: 'ノエル', message: '説明' },
+    ]);
+    const events = [];
+    for (const ch of json) {
+        for (const item of parser.feed(ch, head => events.push(['head', head]))) events.push(['item', item.target]);
+    }
+    assert.deepEqual(events, [
+        ['head', { index: 0, line: 1, category: '用語解説', heard: 'スコヴィル', target: 'スコ"ヴィラン' }],
+        ['item', 'スコ"ヴィラン'],
+        ['head', { index: 1, line: 2, category: '回答候補', heard: '', target: 'ノエル' }],
+        ['item', 'ノエル'],
+    ]);
+});
+
+// ========== 保留中カードの先出しと解説キャッシュ（#144） ==========
+
+/** onHead と onItem を、実際のストリーミングと同じ順（target → message）で呼ぶ判定 AI のモック。 */
+function streamingLiveChannel(respond) {
+    return {
+        calls: [],
+        async connect() {},
+        async ask(text, recent, summary, onItem, options = {}) {
+            this.calls.push({ text, options });
+            const items = await respond(text, options);
+            for (const [index, item] of items.entries()) {
+                options.onHead?.({ index, line: item.line, category: item.category, heard: item.heard ?? '', target: item.target });
+                await pause(5);
+                if (item.message !== undefined) onItem({ ...item, index });
+            }
+            return items;
+        },
+        close() {},
+    };
+}
+
+test('shows a pending card as soon as the target arrives and fills the same id', async t => {
+    t.mock.method(console, 'log', () => {});
+    const cards = [];
+    const answers = [];
+    const liveChannel = streamingLiveChannel(async () => [
+        { line: 1, category: '用語解説', heard: 'スコヴィル', target: 'スコヴィラン', message: 'ポケモンの一種。' },
+        { line: 1, category: '回答候補', target: 'ノエル', message: '主人公の姉。' },
+    ]);
+    const relay = new Relay({
+        apiKey: 'test-key', selfIdentified: true, liveChannel,
+        onCard: card => cards.push(card),
+        onAnswer: (answer, item, meta) => answers.push([item.target, meta.id]),
+    });
+    await relay.start();
+    relay.onLine('S1', 'スコヴィルって強いの？女の子のキャラだと？');
+    await waitUntil(() => answers.length === 2);
+    await relay.stop();
+    assert.deepEqual(cards, [
+        { id: 'c1', category: '用語解説', target: 'スコヴィラン', message: '', pending: true },
+        { id: 'c1', category: '用語解説', target: 'スコヴィラン', message: 'ポケモンの一種。', pending: false },
+        { id: 'c2', category: '回答候補', target: 'ノエル', message: '', pending: true },
+        { id: 'c2', category: '回答候補', target: 'ノエル', message: '主人公の姉。', pending: false },
+    ], 'heard はカードに出さない');
+    assert.deepEqual(answers, [['スコヴィラン', 'c1'], ['ノエル', 'c2']]);
+});
+
+test('removes a pending card whose item never completes and does not duplicate cards across runs', async t => {
+    t.mock.method(console, 'log', () => {});
+    const cards = [];
+    const liveChannel = streamingLiveChannel(async (text, options) => options.partial
+        ? [{ line: 1, category: '用語解説', target: 'RAG', message: '検索で回答を補う手法。' }, { line: 1, category: '用語解説', target: 'LangChain' }]
+        : [{ line: 1, category: '用語解説', target: 'RAG', message: '検索で回答を補う手法。' }]);
+    const relay = new Relay({ apiKey: 'test-key', selfIdentified: true, liveChannel, onCard: card => cards.push(card), onAnswer() {} });
+    await relay.start();
+    relay.onPartial('S1', 'RAG と LangChain って何');
+    await waitUntil(() => cards.some(card => card.removed));
+    relay.onLine('S1', 'RAG と LangChain って何ですか');
+    await waitUntil(() => liveChannel.calls.length === 2);
+    await pause(50);
+    await relay.stop();
+    assert.deepEqual(cards.map(card => card.removed ? `${card.id}:削除` : `${card.id}:${card.target}:${card.pending ? '保留' : '完成'}`), [
+        'c1:RAG:保留', 'c1:RAG:完成', 'c2:LangChain:保留', 'c2:削除',
+    ], '確定後の判定は RAG を重複させない');
+});
+
+test('delivers a prefetched explanation without calling the judge AI and skips terms the user said first', async t => {
+    t.mock.method(console, 'log', () => {});
+    const cards = [];
+    const summaryChannel = {
+        async summarize() {
+            return { scene: { relations: [], tone: '' }, topics: [{ id: 't1', title: 'ブラッククローバー', status: '継続中' }], terms: [], questions: [], resolved: [] };
+        },
+    };
+    const prefetchChannel = {
+        calls: 0,
+        async predict() {
+            this.calls++;
+            return [
+                { term: 'ノエル・シルヴァ', aliases: ['ノエル'], message: '黒の暴牛の魔道士。', topic: 't1' },
+                { term: 'アスタ', aliases: [], message: '主人公。', topic: 't1' },
+            ];
+        },
+    };
+    const liveChannel = streamingLiveChannel(async () => []);
+    const relay = new Relay({
+        apiKey: 'test-key', selfIdentified: true, liveChannel, summaryChannel, prefetchChannel, summaryIntervalMs: 10,
+        onCard: card => cards.push(card), onAnswer() {},
+    });
+    await relay.start();
+    relay.onLine('S1', 'ブラクロ見てる？');
+    await waitUntil(() => relay.explanations.size === 2);
+    assert.equal(prefetchChannel.calls, 1);
+    relay.onPartial('本人', 'アスタは知ってる');
+    relay.onPartial('S1', 'ノエルが好きなんだよね');
+    await pause(20);
+    await relay.stop();
+    assert.deepEqual(cards.filter(card => !card.pending), [
+        { id: 'c1', category: '用語解説', target: 'ノエル・シルヴァ', message: '黒の暴牛の魔道士。', pending: false },
+    ]);
+});
+
+test('streams pending cards over SSE and returns them only to clients that ask for pending', async t => {
+    let options;
+    const request = await startServer(t, {
+        relayEnabled: true,
+        geminiApiKey: 'test-key',
+        relayFactory: relayOptions => {
+            options = relayOptions;
+            return { async start() {}, async stop() {}, onLine() {} };
+        },
+        streamAudio: () => ({ send() {}, close() {}, finish() {} }),
+    });
+    const { data: session } = await request('POST', '/sessions?mode=microphone');
+    const controller = new AbortController();
+    t.after(() => controller.abort());
+    const response = await fetch(`${request.root}/sessions/${session.id}/events`, { signal: controller.signal });
+    assert.equal(response.headers.get('content-type'), 'text/event-stream; charset=utf-8');
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = '';
+    const nextEvent = async () => {
+        while (!buffer.includes('\n\n')) buffer += (await reader.read()).value;
+        const [block] = buffer.split('\n\n', 1);
+        buffer = buffer.slice(block.length + 2);
+        if (block.startsWith(':')) return nextEvent();
+        const [, event] = /^event: (.+)$/m.exec(block);
+        const [, data] = /^data: (.+)$/m.exec(block);
+        return { event, data: JSON.parse(data) };
+    };
+    assert.equal((await nextEvent()).event, 'state');
+
+    options.onCard({ id: 'c1', category: '用語解説', target: 'RAM', message: '', pending: true });
+    await pause(10);
+    assert.deepEqual(await nextEvent(), { event: 'card', data: { id: 'c1', category: '用語解説', target: 'RAM', message: '', pending: true } });
+    assert.deepEqual((await request('GET', `/sessions/${session.id}`)).data.feedbackItems, [], '旧クライアントには保留中を返さない');
+    assert.deepEqual((await request('GET', `/sessions/${session.id}?pending=1`)).data.feedbackItems, [
+        { id: 'c1', category: '用語解説', target: 'RAM', message: '', pending: true },
+    ]);
+
+    const item = { category: '用語解説', target: 'RAM', message: '作業用メモリ。' };
+    options.onCard({ id: 'c1', ...item, pending: false });
+    options.onAnswer('用語解説：RAM:\n作業用メモリ。', item, { id: 'c1' });
+    assert.deepEqual(await nextEvent(), { event: 'card', data: { id: 'c1', ...item, pending: false } });
+    const { data } = await request('GET', `/sessions/${session.id}`);
+    assert.deepEqual(data.feedbackItems, [{ id: 'c1', ...item }]);
+    assert.deepEqual(data.feedback, ['用語解説：RAM:\n作業用メモリ。']);
+    options.onCard({ id: 'c1', removed: true });
+    assert.deepEqual(await nextEvent(), { event: 'card', data: { id: 'c1', removed: true } });
+    controller.abort();
+});
+
+test('skips terms the user said first, paraphrases of explained terms, and repeated or excess answer candidates', async t => {
+    t.mock.method(console, 'log', () => {});
+    const shown = [];
+    const responses = [
+        [{ line: 1, category: '用語解説', target: 'カイ二乗検定', message: '検定の一つ。' }],
+        [{ line: 1, category: '用語解説', target: 'アンケートのカイ二乗検定', message: '言い換え。' }, { line: 1, category: '用語解説', target: '量子コンピュータ', message: '量子の計算機。' }],
+        [1, 2, 3, 4].map(n => ({ line: 1, category: '回答候補', target: `候補${n}`, message: `理由${n}。` })),
+        [{ line: 1, category: '回答候補', target: '候補1', message: '別の理由。' }, { line: 1, category: '回答候補', target: '候補5', message: '理由5。' }],
+    ];
+    const liveChannel = streamingLiveChannel(async text => text.includes('本人') ? [] : responses.shift() ?? []);
+    const relay = new Relay({ apiKey: 'test-key', selfIdentified: true, liveChannel, onAnswer: (_, item) => shown.push(`${item.category}:${item.target}`) });
+    await relay.start();
+    for (const [speaker, text] of [['S1', '一'], ['本人', '量子コンピュータの記事を読んでる'], ['S1', '二'], ['S1', '三'], ['S1', '四']]) {
+        relay.onLine(speaker, text);
+        await waitUntil(() => relay.pending.length === 0 && liveChannel.calls.length > 0);
+        await pause(80);
+    }
+    await relay.stop();
+    assert.deepEqual(shown, ['用語解説:カイ二乗検定', '回答候補:候補1', '回答候補:候補2', '回答候補:候補3', '回答候補:候補5']);
+});
+
+test('holds a term at the end of a partial transcript until the next text shows the word is complete', async t => {
+    t.mock.method(console, 'log', () => {});
+    const cards = [];
+    const liveChannel = streamingLiveChannel(async (text, options) => {
+        if (!options.partial) return [];
+        if (text.endsWith('ブラッククロー')) return [{ line: 1, category: '用語解説', target: 'ブラッククロー', message: '特定できない語。' }];
+        if (text.endsWith('ノエル')) return [
+            { line: 1, category: '用語解説', target: 'ノエル', message: '登場人物。' },
+            { line: 1, category: '回答候補', target: 'ノエル', message: '質問の語そのもの。' },
+        ];
+        return [];
+    });
+    const relay = new Relay({ apiKey: 'test-key', selfIdentified: true, liveChannel, onCard: card => cards.push(card), onAnswer() {} });
+    await relay.start();
+    relay.onPartial('S1', 'それでブラッククロー');
+    await waitUntil(() => liveChannel.calls.length === 1);
+    await pause(30);
+    assert.deepEqual(cards, [], '末尾の語は次の文字起こしを待つ');
+    relay.onPartial('S1', 'それでブラッククローバーの');   // 語が続いた: 言いかけだったので捨てる
+    await pause(600);
+    relay.onPartial('S1', 'それでブラッククローバーのノエル');
+    await waitUntil(() => liveChannel.calls.length >= 2);
+    await pause(30);
+    relay.onPartial('S1', 'それでブラッククローバーのノエルのいいところ');   // 別の文字が続いた: 出す
+    await pause(30);
+    await relay.stop();
+    assert.deepEqual(cards.filter(card => !card.pending).map(card => card.target), ['ノエル'], '質問の語そのものは回答候補にしない');
+});
+
+test('shows a term the AI completed from a word cut off at the end of a partial transcript without waiting', async t => {
+    t.mock.method(console, 'log', () => {});
+    const cards = [];
+    const liveChannel = streamingLiveChannel(async (text, options) => options.partial
+        ? [{ line: 1, category: '用語解説', heard: 'ブラッククロー', target: 'ブラッククローバー', message: '魔法の漫画。' }] : []);
+    const relay = new Relay({ apiKey: 'test-key', selfIdentified: true, liveChannel, onCard: card => cards.push(card), onAnswer() {} });
+    await relay.start();
+    relay.onPartial('S1', 'それでブラッククロー');
+    await waitUntil(() => cards.some(card => !card.pending));
+    await relay.stop();
+    assert.deepEqual(cards.map(card => `${card.target}:${card.pending ? '保留' : '完成'}`), ['ブラッククローバー:保留', 'ブラッククローバー:完成']);
+});
+
+test('limits answer candidates for one question across the early and final judgments', async t => {
+    t.mock.method(console, 'log', () => {});
+    const shown = [];
+    const liveChannel = streamingLiveChannel(async (text, options) => options.partial
+        ? [{ line: 1, category: '回答候補', target: 'アスタ', message: '主人公。' }, { line: 1, category: '回答候補', target: 'ユノ', message: 'ライバル。' }]
+        : [{ line: 1, category: '回答候補', target: 'ノエル', message: '王族。' }, { line: 1, category: '回答候補', target: 'ヤミ', message: '団長。' }]);
+    const relay = new Relay({ apiKey: 'test-key', selfIdentified: true, liveChannel, onAnswer: (_, item) => shown.push(item.target) });
+    await relay.start();
+    relay.onPartial('S1', 'ブラクロのキャラだと誰');
+    await waitUntil(() => shown.length === 2);
+    relay.onLine('S1', 'ブラクロのキャラだと誰が好き？');
+    await waitUntil(() => shown.length >= 3);
+    await pause(50);
+    await relay.stop();
+    assert.deepEqual(shown, ['アスタ', 'ユノ', 'ノエル']);
+});
+
+test('gives a partial judgment the confirmed lines that are still being judged or waiting', async t => {
+    t.mock.method(console, 'log', () => {});
+    const calls = [];
+    let release;
+    const blocked = new Promise(resolve => { release = resolve; });
+    const liveChannel = {
+        async connect() {},
+        async ask(text, recent, summary, onItem, options = {}) {
+            calls.push({ text, recent: [...recent], partial: Boolean(options.partial) });
+            if (!options.partial) await blocked;   // 確定した発言の判定が終わらないうちに、次の発言が届く
+            return [];
+        },
+        close() {},
+    };
+    const relay = new Relay({ apiKey: 'test-key', selfIdentified: true, liveChannel });
+    await relay.start();
+    relay.onLine('S1', 'ヨルシカって知ってる？');
+    await waitUntil(() => calls.length === 1);
+    relay.onLine('本人', '知ってるよ。');
+    relay.onPartial('S1', 'どんなところが好きなの');
+    await waitUntil(() => calls.some(call => call.partial));
+    const early = calls.find(call => call.partial);
+    assert.deepEqual(early.recent.slice(-2), ['S1: ヨルシカって知ってる？', '本人: 知ってるよ。']);
+    release();
+    await waitUntil(() => calls.filter(call => !call.partial).length === 2);   // 待っていた「知ってるよ」も判定してから止める
+    await relay.stop();
+});
+
+test('uses a shorter instruction without the 失言 and 敬語 rules for partial judgments', () => {
+    assert.doesNotMatch(EARLY_SYSTEM_PROMPT, /■ 失言|■ 敬語|- 失言・敬語: /);
+    assert.match(EARLY_SYSTEM_PROMPT, /■ 用語解説/);
+    assert.match(EARLY_SYSTEM_PROMPT, /■ 回答候補/);
+    assert.match(EARLY_SYSTEM_PROMPT, /【途中の発言】/);
+    assert.match(EARLY_SYSTEM_PROMPT, /【共通ルール】/);
 });

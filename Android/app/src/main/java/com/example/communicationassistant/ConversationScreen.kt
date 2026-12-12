@@ -6,6 +6,10 @@ import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -38,6 +42,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
@@ -65,11 +70,16 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.communicationassistant.palette.AppPalette
 import com.example.communicationassistant.palette.recordingTime
+import com.kyant.backdrop.backdrops.rememberCanvasBackdrop
+import com.kyant.backdrop.drawBackdrop
+import com.kyant.backdrop.shadow.InnerShadow
+import com.kyant.backdrop.shadow.Shadow
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.coroutines.delay
@@ -77,10 +87,13 @@ import kotlinx.coroutines.launch
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-private val DisplayFont = FontFamily(Font(R.font.nikumaru))
-private val LabelFont = FontFamily(Font(R.font.corporate_logo_medium, FontWeight.Medium))
-private const val PressedScale = 0.95f
-private val PanelShape = RoundedCornerShape(20.dp)
+internal val DisplayFont = FontFamily(Font(R.font.nikumaru))
+internal val LabelFont = FontFamily(Font(R.font.corporate_logo_medium, FontWeight.Medium))
+internal const val PressedScale = 0.95f
+private const val JellyDamping = 0.28f
+private const val JellySpreadX = 1.04f
+private const val JellySquashY = 0.92f
+internal val PanelShape = RoundedCornerShape(20.dp)
 private val EndingSheetShape = RoundedCornerShape(topStart = 40.dp, topEnd = 40.dp)
 private val ConversationDate = DateTimeFormatter.ofPattern("yyyy / MM / dd  HH:mm", Locale.ROOT)
 
@@ -345,7 +358,7 @@ private fun ConversationHeader(title: String, onBack: () -> Unit, modifier: Modi
 }
 
 @Composable
-private fun ConversationButton(
+internal fun ConversationButton(
     title: String,
     hint: String?,
     onClick: () -> Unit,
@@ -357,49 +370,72 @@ private fun ConversationButton(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    // Figma: 押下で 0.18 秒の Bouncy な縮小（Smart animate）
-    val pressScale by animateFloatAsState(
-        targetValue = if (pressed) PressedScale else 1f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
-        label = "buttonPress",
-    )
-    val bounce = Modifier.graphicsLayer { scaleX = pressScale; scaleY = pressScale }
+    // リキッドグラス: 押すと少し潰れて横に広がり、離すとぷるんと戻る。
+    val jelly = spring<Float>(dampingRatio = JellyDamping, stiffness = Spring.StiffnessMediumLow)
+    val squashX by animateFloatAsState(if (pressed) JellySpreadX else 1f, jelly, label = "jellyX")
+    val squashY by animateFloatAsState(if (pressed) JellySquashY else 1f, jelly, label = "jellyY")
+    val shape = RoundedCornerShape(percent = 50)
+    val body = if (active) AppPalette.Peach else AppPalette.Coral
+    val content = if (active) AppPalette.Navy else AppPalette.Cream
+    // ガラスの下地もボタンと同じ単色にする。
+    val backdrop = rememberCanvasBackdrop { drawRect(body) }
 
-    if (showStartSymbol) {
-        Image(
-            painterResource(R.drawable.phone_start),
-            contentDescription = title,
-            modifier = modifier.then(bounce).fillMaxWidth().aspectRatio(384.4f / 138.4f)
-                .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick),
-        )
-        return
-    }
-
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        interactionSource = interaction,
-        color = if (active) AppPalette.Peach else AppPalette.Coral,
-        contentColor = if (active) AppPalette.Navy else AppPalette.Cream,
-        shape = RoundedCornerShape(75.dp),
-        shadowElevation = 4.dp,
-        modifier = modifier.then(bounce).fillMaxWidth().heightIn(min = 127.dp)
-            .semantics {
-                if (elapsed != null) contentDescription = title else liveRegion = LiveRegionMode.Polite
-            },
+    Box(
+        modifier = modifier.fillMaxWidth().heightIn(min = 127.dp)
+            .graphicsLayer { scaleX = squashX; scaleY = squashY },
+        contentAlignment = Alignment.Center,
     ) {
-        Column(
-            Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
-        ) {
-            if (elapsed != null) {
-                Box(Modifier.size(50.dp).background(AppPalette.Coral))
-                Text(elapsed, fontSize = 16.sp, lineHeight = 20.sp, fontFamily = DisplayFont)
-            } else {
-                Text(title, fontSize = 31.sp, lineHeight = 38.sp)
+        Box(
+            Modifier.matchParentSize()
+                .drawBackdrop(
+                    backdrop = backdrop,
+                    shape = { shape },
+                    effects = {},
+                    shadow = {
+                        Shadow(radius = 8.dp, offset = DpOffset(0.dp, 4.dp), color = Color.Black.copy(alpha = 0.22f))
+                    },
+                    innerShadow = { InnerShadow(radius = 8.dp, alpha = if (pressed) 1f else 0.4f) },
+                    onDrawSurface = {
+                        // 上半分のごく薄い光沢でガラスらしさを出す。
+                        drawRect(Brush.verticalGradient(0f to Color.White.copy(alpha = 0.18f), 0.5f to Color.Transparent))
+                    },
+                ),
+        )
+        Box(
+            Modifier.matchParentSize()
+                .clip(shape)
+                .clickable(
+                    interactionSource = interaction,
+                    indication = null,
+                    enabled = enabled,
+                    role = Role.Button,
+                    onClick = onClick,
+                )
+                .semantics {
+                    if (showStartSymbol || elapsed != null) contentDescription = title else liveRegion = LiveRegionMode.Polite
+                },
+        )
+        CompositionLocalProvider(LocalContentColor provides content) {
+            Column(
+                Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+            ) {
+                when {
+                    showStartSymbol -> Canvas(Modifier.size(width = 46.dp, height = 52.dp)) {
+                        val triangle = Path().apply {
+                            moveTo(0f, 0f); lineTo(size.width, size.height / 2f); lineTo(0f, size.height); close()
+                        }
+                        drawPath(triangle, AppPalette.Peach)
+                    }
+                    elapsed != null -> {
+                        Box(Modifier.size(50.dp).background(AppPalette.Coral))
+                        Text(elapsed, fontSize = 16.sp, lineHeight = 20.sp, fontFamily = DisplayFont)
+                    }
+                    else -> Text(title, fontSize = 31.sp, lineHeight = 38.sp)
+                }
+                hint?.let { Text(it, fontSize = 13.sp, lineHeight = 16.sp) }
             }
-            hint?.let { Text(it, fontSize = 13.sp, lineHeight = 16.sp) }
         }
     }
 }
@@ -416,6 +452,11 @@ private fun RecordingScreen(state: SessionUiState, onStop: () -> Unit) {
     }
 
     BackHandler { if (canStop) confirmStop = true }
+
+    if (!canStop) {
+        LoadingScreen()
+        return
+    }
 
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
@@ -453,6 +494,29 @@ private fun RecordingScreen(state: SessionUiState, onStop: () -> Unit) {
     }
 }
 
+// Figma 読み込み画面（398:1046）。録音終了後の集計中は青灰色の全面に文言だけを出す。
+@Composable
+private fun LoadingScreen() {
+    Box(
+        Modifier.fillMaxSize().background(AppPalette.Loading).semantics { liveRegion = LiveRegionMode.Polite },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text("集計中", color = AppPalette.Cream, fontSize = 26.sp, lineHeight = 32.sp, fontFamily = DisplayFont)
+    }
+}
+
+// Figma 起動画面（325:668）。コーラル地にロゴを出し、0.3 秒のフェードでホームへ移る。
+@Composable
+internal fun LaunchScreen(modifier: Modifier = Modifier) {
+    Box(modifier.fillMaxSize().background(AppPalette.Coral), contentAlignment = Alignment.Center) {
+        Image(
+            painterResource(R.drawable.app_logo),
+            contentDescription = "muuun",
+            modifier = Modifier.padding(horizontal = 28.dp).fillMaxWidth().aspectRatio(3f),
+        )
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun EndConversationSheet(onContinue: () -> Unit, onFinish: () -> Unit) {
@@ -474,12 +538,10 @@ private fun EndConversationSheet(onContinue: () -> Unit, onFinish: () -> Unit) {
     ModalBottomSheet(
         onDismissRequest = { if (!closing) onContinue() },
         sheetState = sheetState,
-        sheetGesturesEnabled = false,
         shape = EndingSheetShape,
         containerColor = AppPalette.Navy,
         contentColor = AppPalette.Cream,
         scrimColor = Color.Black.copy(alpha = 0.25f),
-        properties = ModalBottomSheetProperties(shouldDismissOnClickOutside = false),
         dragHandle = null,
     ) {
         Column(
@@ -816,12 +878,12 @@ private fun VoiceRegistrationSheet(
     }
 }
 
-private const val EnrollmentScript =
+internal const val EnrollmentScript =
     "「今日は天気も良くて、お出かけ日和ですね。最近気になっていたカフェがあるので、あとで行ってみませんか？" +
         "美味しいコーヒーとケーキがあるみたいなんです。それでは、今日も一日よろしくお願いします。」"
 
 @Composable
-private fun SpeechBalance(
+internal fun SpeechBalance(
     speakers: List<Speaker>,
     reviewing: Boolean = false,
     modifier: Modifier = Modifier,
@@ -904,13 +966,8 @@ private fun SpeechBalance(
 @Composable
 private fun TranscriptPanel(result: SessionResult?, live: Boolean = true) {
     val partial = result?.partialTranscript?.takeIf { live }
-    val transcript = remember(result?.segments, partial, result?.partialIsSelf) {
-        buildList {
-            result?.segments?.forEach { segment -> add("${speakerName(segment.speaker)}：${segment.text}") }
-            partial?.let {
-                add(if (result?.partialIsSelf == true) "自分：$it" else it)
-            }
-        }.joinToString("\n")
+    val transcript = remember(result?.segments, partial, result?.partialSpeaker, result?.partialContinues, result?.partialIsSelf) {
+        transcriptLines(result, includePartial = live).joinToString("\n")
     }
     if (!live && transcript.isEmpty()) return
 
@@ -958,6 +1015,26 @@ private fun TranscriptPanel(result: SessionResult?, live: Boolean = true) {
     }
 }
 
+/**
+ * 確定済みの発言を「話者：本文」の行にし、暫定の発言を続ける。
+ * 暫定は話者が確定していれば同じラベルを付け、確定済みの行の続きなら同じ行へ足す。
+ * 話者が未確定の間は「…」を付ける。
+ */
+internal fun transcriptLines(result: SessionResult?, includePartial: Boolean = true): List<String> {
+    if (result == null) return emptyList()
+    val segments = result.segments
+    val lines = segments.map { "${speakerName(it.speaker)}：${it.text}" }.toMutableList()
+    val partial = result.partialTranscript?.takeIf { includePartial && it.isNotEmpty() } ?: return lines
+    val speaker = result.partialSpeaker ?: if (result.partialIsSelf) 0 else null
+    val last = segments.lastOrNull()
+    if (result.partialContinues && last != null && (speaker == null || speaker == last.speaker)) {
+        lines[lines.lastIndex] = lines.last() + partial
+    } else {
+        lines += "${speaker?.let(::speakerName) ?: "…"}：$partial"
+    }
+    return lines
+}
+
 internal fun speakerName(id: Int) = if (id == 0) "自分" else "話者$id"
 
 @Composable
@@ -973,13 +1050,14 @@ private fun ConversationFeedback(feedback: List<FeedbackItem>, waiting: Boolean)
             if (feedback.isEmpty()) {
                 Text(if (waiting) "通知はまだありません。" else "通知はありません。")
             }
-            feedback.asReversed().forEach { FeedbackCard(it) }
+            // id のあるカードは、保留中から完成に変わっても同じ位置のまま置き換える
+            feedback.asReversed().forEach { item -> key(item.id ?: item) { FeedbackCard(item) } }
         }
     }
 }
 
 @Composable
-private fun FeedbackCard(item: FeedbackItem) {
+internal fun FeedbackCard(item: FeedbackItem) {
     val category = item.category
     val alert = category?.isAlert == true
     val background = when (category?.tone) {
@@ -1016,20 +1094,46 @@ private fun FeedbackCard(item: FeedbackItem) {
             )
             // #112: 用語解説・回答候補は「対象：説明」、失言・敬語は「「発言」：説明」の形で示す。
             val target = item.targetLabel
-            Text(
-                buildAnnotatedString {
-                    if (target != null) {
-                        withStyle(SpanStyle(fontSize = 19.sp)) { append(target) }
-                        append("：")
-                    }
-                    append(item.message)
-                },
-                Modifier.align(Alignment.CenterStart).padding(top = 16.dp),
-                fontFamily = if (alert) FontFamily.Serif else DisplayFont,
-                fontSize = if (target != null) 16.sp else 19.sp,
-                lineHeight = 24.sp,
-                fontWeight = if (alert) FontWeight.ExtraBold else FontWeight.Normal,
-            )
+            if (item.pending) {
+                PendingFeedbackBody(target, Modifier.align(Alignment.CenterStart).padding(top = 16.dp))
+            } else {
+                Text(
+                    buildAnnotatedString {
+                        if (target != null) {
+                            withStyle(SpanStyle(fontSize = 19.sp)) { append(target) }
+                            append("：")
+                        }
+                        append(item.message)
+                    },
+                    Modifier.align(Alignment.CenterStart).padding(top = 16.dp),
+                    fontFamily = if (alert) FontFamily.Serif else DisplayFont,
+                    fontSize = if (target != null) 16.sp else 19.sp,
+                    lineHeight = 24.sp,
+                    fontWeight = if (alert) FontWeight.ExtraBold else FontWeight.Normal,
+                )
+            }
+        }
+    }
+}
+
+/** 本文の生成待ちのカード（#145）。対象は先に出し、本文の位置に明滅するスケルトンを置く。 */
+@Composable
+private fun PendingFeedbackBody(target: String?, modifier: Modifier) {
+    val transition = rememberInfiniteTransition(label = "skeleton")
+    val alpha by transition.animateFloat(
+        initialValue = 0.2f,
+        targetValue = 0.5f,
+        animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
+        label = "skeletonAlpha",
+    )
+    val color = LocalContentColor.current
+    Column(
+        modifier.fillMaxWidth().semantics { contentDescription = "${target.orEmpty()}の説明を準備中" }.testTag("pendingFeedback"),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (target != null) Text(target, fontFamily = DisplayFont, fontSize = 19.sp, lineHeight = 24.sp)
+        listOf(0.9f, 0.6f).forEach { width ->
+            Box(Modifier.fillMaxWidth(width).height(12.dp).clip(RoundedCornerShape(6.dp)).background(color.copy(alpha = alpha)))
         }
     }
 }
