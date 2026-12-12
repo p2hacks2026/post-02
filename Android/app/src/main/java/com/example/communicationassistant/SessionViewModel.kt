@@ -25,10 +25,6 @@ import kotlinx.coroutines.withContext
 import kotlin.math.roundToLong
 import org.json.JSONException
 
-private const val KEY_NOTIFICATIONS = "notifications"
-private const val KEY_INAPPROPRIATE = "notify_inappropriate"
-private const val KEY_GLOSSARY = "notify_glossary"
-private const val KEY_WARNING = "notify_warning"
 
 internal const val REALTIME_PENDING_CHUNKS = 120
 internal const val BATCH_PENDING_CHUNKS = 30
@@ -69,7 +65,7 @@ internal data class SessionUiState(
         val retained = if (previous != null) feedback else emptyList()
         val expired = if (previous != null) expiredPending else emptySet()
         val newWarning = next.warning?.takeUnless { it.speaker == previous?.warning?.speaker }
-        val incoming = next.feedbackEntries() + listOfNotNull(newWarning?.let { FeedbackItem(FeedbackCategory.Balance, it.detail()) })
+        val incoming = next.feedbackEntries() + listOfNotNull(newWarning?.let { FeedbackItem(FeedbackCategory.Warning, it.detail(), subcategory = SUBCATEGORY_BALANCE) })
         return copy(result = next, feedback = mergeFeedback(retained, incoming, complete, expired), expiredPending = expired)
     }
 
@@ -116,12 +112,7 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
             serverUrl = serverUrls.current,
             serverUrlEditable = SERVER_URL_EDITABLE,
             voiceRegistered = voiceProfiles.contains(serverUrls.current),
-            notificationSettings = NotificationSettings(
-                enabled = settings.getBoolean(KEY_NOTIFICATIONS, true),
-                inappropriate = settings.getBoolean(KEY_INAPPROPRIATE, true),
-                glossary = settings.getBoolean(KEY_GLOSSARY, true),
-                warning = settings.getBoolean(KEY_WARNING, true),
-            ),
+            notificationSettings = NotificationSettings.fromStored(settings.all),
         ),
     )
     val state = mutableState.asStateFlow()
@@ -161,12 +152,18 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
     }
 
     fun updateNotificationSettings(next: NotificationSettings) {
-        settings.edit()
-            .putBoolean(KEY_NOTIFICATIONS, next.enabled)
-            .putBoolean(KEY_INAPPROPRIATE, next.inappropriate)
-            .putBoolean(KEY_GLOSSARY, next.glossary)
-            .putBoolean(KEY_WARNING, next.warning)
-            .apply()
+        settings.edit().apply {
+            next.toStored().forEach { (key, value) ->
+                when (value) {
+                    is Boolean -> putBoolean(key, value)
+                    is Set<*> -> {
+                        val strings = value.filterIsInstanceTo(HashSet<String>())
+                        if (strings.isEmpty()) remove(key) else putStringSet(key, strings)
+                    }
+                }
+            }
+            remove(NotificationSettings.KEY_INAPPROPRIATE)
+        }.apply()
         mutableState.update { it.copy(notificationSettings = next) }
     }
 
@@ -288,7 +285,7 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
                     mutableState.update { it.withResult(result) }
                     if (!enroll && !stop.get() && result.status != "failed") {
                         val warning = result.warning?.takeIf {
-                            state.value.notificationSettings.allows(FeedbackItem(FeedbackCategory.Balance, it.detail()))
+                            state.value.notificationSettings.allows(FeedbackItem(FeedbackCategory.Warning, it.detail(), subcategory = SUBCATEGORY_BALANCE))
                         }
                         if (warning == null) {
                             notifiedSpeaker = null

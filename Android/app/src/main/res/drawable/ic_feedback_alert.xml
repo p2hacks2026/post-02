@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Figma 1:2 の不適切な発言カードの「！」アイコン（453:112）。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="44dp"
+    android:viewportWidth="48"
+    android:viewportHeight="44">
+    <group
+        android:translateX="-8.5"
+        android:translateY="-5.5">
+        <group>
+            <clip-path
+                android:pathData="M27.3038,9C29.6132,5 35.3867,5 37.6962,9L55.4497,39.75C57.7591,43.75 54.8723,48.75 50.2535,48.75H14.7465C10.1277,48.75 7.24092,43.75 9.55033,39.75L27.3038,9Z" />
+            <path
+                android:fillColor="#FFC300"
+                android:pathData="M27.3038,9C29.6132,5 35.3867,5 37.6962,9L55.4497,39.75C57.7591,43.75 54.8723,48.75 50.2535,48.75H14.7465C10.1277,48.75 7.24092,43.75 9.55033,39.75L27.3038,9Z" />
+            <path
+                android:strokeColor="#000000"
+                android:strokeWidth="10"
+                android:pathData="M14.7465,48.75H50.2535C54.8723,48.75 57.7591,43.75 55.4497,39.75L37.6962,9C35.3868,5 29.6132,5 27.3038,9L9.55033,39.75C7.24092,43.75 10.1277,48.75 14.7465,48.75Z" />
+        </group>
+        <path
+            android:fillColor="#000000"
+            android:pathData="M29.9,18.85H35.75L35.1,33.8H30.5398L29.9,18.85Z" />
+        <path
+            android:fillColor="#000000"
+            android:pathData="M30.55,36.4H35.1V41.6H30.55Z" />
+    </group>
+</vector>

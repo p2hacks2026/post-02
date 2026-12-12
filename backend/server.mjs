@@ -2,10 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
-    BYTES_PER_SECOND, MAX_SECONDS, demoSegments, speakerNumber, summarize, transcribe,
+    BYTES_PER_SECOND, MAX_SECONDS, createWarningState, demoSegments, detectConversationWarnings, noteQuestion, speakerNumber, summarize, transcribe,
 } from './analysis.mjs';
 import { openSpeechmatics, probeSpeechmatics, SELF_LABEL } from './speechmatics.mjs';
-import { Relay, probeGemini } from './relay.mjs';
+import { Relay, formatFeedbackItem, probeGemini } from './relay.mjs';
 import { useOpenAI } from './llm.mjs';
 
 const MAX_BYTES = MAX_SECONDS * BYTES_PER_SECOND;
@@ -127,8 +127,22 @@ export function createBackend({
         }
     }
 
+    /** 会話の進め方の警告（質問なし・沈黙・一人語り）を判定し、新しいものを feedbackItems に追加する。 */
+    function checkWarnings(session, words, identifiers) {
+        if (!identifiers || session.mode === 'enroll') return;
+        const items = detectConversationWarnings(words, session.bytes / BYTES_PER_SECOND, SELF_LABEL, session.warningState);
+        for (const item of items) {
+            console.log(`   ★ 警告 [${session.id}]: ${item.subcategory}`);
+            session.feedback.push(formatFeedbackItem(item));
+            session.feedbackItems.push(item);
+        }
+        if (items.length) notify(session, 'state');
+    }
+
     function startRealtime(session, identifiers) {
         const words = [];
+        session.realtimeWords = words;
+        session.realtimeIdentifiers = identifiers;
         return streamAudio({
             partial(text, speaker, continuing, sentenceText) {
                 const selfLabel = identifiers ? SELF_LABEL : undefined;
@@ -160,6 +174,10 @@ export function createBackend({
                         session.relay.onLine(line.speaker === SELF_LABEL ? '本人' : line.speaker, line.text);
                     }
                 }
+                for (const line of relayLines) {
+                    if (identifiers && line.speaker === SELF_LABEL) noteQuestion(session.warningState, line.text, session.bytes / BYTES_PER_SECOND);
+                }
+                checkWarnings(session, words, identifiers);
                 if (Number.isFinite(end)) {
                     session.analyzedBytes = Math.max(session.analyzedBytes, Math.min(session.bytes, Math.round(end * BYTES_PER_SECOND)));
                 }
@@ -342,7 +360,7 @@ export function createBackend({
                 id: randomUUID(), mode, status: 'recording', chunks: [], bytes: 0, nextSequence: 0,
                 attemptedBytes: 0, analyzedBytes: 0, running: false, finished: false,
                 lastSeen: Date.now(), error: null, analysis: summarize([], 0), aiAnswer: '', feedback: [], feedbackItems: [], relay: null,
-                cards: new Map(), listeners: new Set(),
+                cards: new Map(), listeners: new Set(), warningState: createWarningState(),
             };
 
             if (mode === 'microphone' && streamAudio && relayEnabled && geminiApiKey) {
@@ -352,17 +370,27 @@ export function createBackend({
                         const item = String(answer ?? '').trim();
                         if (!item || item === 'なし') return;
                         console.log(`   ★ Gemini 回答 [${session.id}]: ${item}`);
-                        if (!session.feedback.includes(item)) {
+                        const entry = structured ? (meta?.id ? { id: meta.id, ...structured } : structured) : null;
+                        const existingIndex = meta?.id ? session.feedbackItems.findIndex(x => x.id === meta.id) : -1;
+                        if (existingIndex >= 0) {
+                            if (entry) session.feedbackItems[existingIndex] = entry;
+                            if (existingIndex < session.feedback.length) session.feedback[existingIndex] = item;
+                        } else if (!session.feedback.includes(item)) {
                             session.feedback.push(item);
-                            if (structured) session.feedbackItems.push(meta?.id ? { id: meta.id, ...structured } : structured);
+                            if (entry) session.feedbackItems.push(entry);
                         }
                         session.aiAnswer = item;   // 直近の検出も aiAnswer に残す（後方互換）
+                    },
+                    // 要約 AI の出力をセッション状態に保存。readState() の ...session.analysis で Android に送られる
+                    onSummary(summaryJson) {
+                        session.analysis = session.analysis || {};
+                        session.analysis.summary = summaryJson;
                     },
                     // 保留中カードの先出しと、同じ id での更新・削除（SSE ですぐ通知する）
                     onCard(card) {
                         if (!card?.id) return;
                         if (card.removed) session.cards.delete(card.id);
-                        else session.cards.set(card.id, { id: card.id, category: card.category, ...(card.target ? { target: card.target } : {}), message: card.message ?? '', pending: Boolean(card.pending) });
+                        else session.cards.set(card.id, { id: card.id, category: card.category, ...(card.subcategory ? { subcategory: card.subcategory } : {}), ...(card.target ? { target: card.target } : {}), message: card.message ?? '', pending: Boolean(card.pending) });
                         notify(session, 'card', card.removed ? { id: card.id, removed: true } : session.cards.get(card.id));
                     },
                 });
@@ -444,6 +472,8 @@ export function createBackend({
             session.bytes += chunk.length;
             if (session.stream) {
                 session.stream.send(chunk);
+                // 沈黙は発言が届かない間に起きるため、音声が届くたびに確認する（認識の途中の発言があるときは沈黙ではない）
+                if (session.realtimeWords && !session.partialTranscript) checkWarnings(session, session.realtimeWords, session.realtimeIdentifiers);
             } else {
                 session.chunks.push(chunk);
                 scheduleAnalysis(session);

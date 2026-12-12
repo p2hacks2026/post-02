@@ -2,6 +2,7 @@ package com.example.communicationassistant
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -15,8 +16,10 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
@@ -50,6 +53,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
@@ -93,6 +99,10 @@ internal const val PressedScale = 0.95f
 private const val JellyDamping = 0.28f
 private const val JellySpreadX = 1.04f
 private const val JellySquashY = 0.92f
+// Figma Component 1 (73:230) / Component 2 (155:21): 412dp 画面上に 274×93dp で中央配置。
+private val RecordButtonMaxWidth = 274.dp
+private val RecordButtonMinHeight = 93.dp
+private val RecordButtonTopPadding = 55.dp
 internal val PanelShape = RoundedCornerShape(20.dp)
 private val EndingSheetShape = RoundedCornerShape(topStart = 40.dp, topEnd = 40.dp)
 private val ConversationDate = DateTimeFormatter.ofPattern("yyyy / MM / dd  HH:mm", Locale.ROOT)
@@ -200,7 +210,7 @@ internal fun ConversationScreen(
                     ConversationPage.Home -> Box(Modifier.fillMaxSize()) {
                         Column(
                             Modifier.widthIn(max = 520.dp).fillMaxSize()
-                                .align(Alignment.TopCenter).padding(top = 38.dp),
+                                .align(Alignment.TopCenter).padding(top = RecordButtonTopPadding),
                         ) {
                             val title = when (state.phase) {
                                 Phase.Connecting -> "接続中"
@@ -215,14 +225,15 @@ internal fun ConversationScreen(
                                 enabled = state.phase != Phase.Finishing,
                                 active = active,
                                 showStartSymbol = !active,
-                                modifier = Modifier.padding(horizontal = 14.dp),
+                                modifier = Modifier.align(Alignment.CenterHorizontally)
+                                    .padding(horizontal = 24.dp).widthIn(max = RecordButtonMaxWidth),
                             )
                             Column(
                                 Modifier.fillMaxWidth().weight(1f).persistentVerticalScroll(homeScroll, endInset = 19.dp)
                                     .padding(horizontal = 39.dp),
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                Spacer(Modifier.height(28.dp))
+                                Spacer(Modifier.height(45.dp))
                                 if (active && state.enrolling) {
                                     Text("静かな場所で一人で約20秒話してください。")
                                 } else if (!active) {
@@ -381,7 +392,7 @@ internal fun ConversationButton(
     val backdrop = rememberCanvasBackdrop { drawRect(body) }
 
     Box(
-        modifier = modifier.fillMaxWidth().heightIn(min = 127.dp)
+        modifier = modifier.fillMaxWidth().heightIn(min = RecordButtonMinHeight)
             .graphicsLayer { scaleX = squashX; scaleY = squashY },
         contentAlignment = Alignment.Center,
     ) {
@@ -417,22 +428,22 @@ internal fun ConversationButton(
         )
         CompositionLocalProvider(LocalContentColor provides content) {
             Column(
-                Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+                Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+                verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
             ) {
                 when {
-                    showStartSymbol -> Canvas(Modifier.size(width = 46.dp, height = 52.dp)) {
+                    showStartSymbol -> Canvas(Modifier.size(width = 35.dp, height = 41.dp)) {
                         val triangle = Path().apply {
                             moveTo(0f, 0f); lineTo(size.width, size.height / 2f); lineTo(0f, size.height); close()
                         }
                         drawPath(triangle, AppPalette.Peach)
                     }
                     elapsed != null -> {
-                        Box(Modifier.size(50.dp).background(AppPalette.Coral))
+                        Box(Modifier.size(47.dp).background(AppPalette.Coral))
                         Text(elapsed, fontSize = 16.sp, lineHeight = 20.sp, fontFamily = DisplayFont)
                     }
-                    else -> Text(title, fontSize = 31.sp, lineHeight = 38.sp)
+                    else -> Text(title, fontSize = 26.sp, lineHeight = 32.sp)
                 }
                 hint?.let { Text(it, fontSize = 13.sp, lineHeight = 16.sp) }
             }
@@ -460,7 +471,7 @@ private fun RecordingScreen(state: SessionUiState, onStop: () -> Unit) {
 
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
-            Modifier.widthIn(max = 520.dp).fillMaxSize().padding(top = 38.dp),
+            Modifier.widthIn(max = 520.dp).fillMaxSize().padding(top = RecordButtonTopPadding),
         ) {
             ConversationButton(
                 title = phaseText,
@@ -469,7 +480,8 @@ private fun RecordingScreen(state: SessionUiState, onStop: () -> Unit) {
                 enabled = canStop,
                 active = true,
                 elapsed = if (state.phase == Phase.Recording) elapsed ?: "0:00" else null,
-                modifier = Modifier.padding(horizontal = 20.dp),
+                modifier = Modifier.align(Alignment.CenterHorizontally)
+                    .padding(horizontal = 24.dp).widthIn(max = RecordButtonMaxWidth),
             )
             Column(
                 Modifier.weight(1f).fillMaxWidth().persistentVerticalScroll(rememberScrollState(), endInset = 19.dp)
@@ -704,11 +716,11 @@ private fun ServerUrlDialog(serverUrl: String, onSave: (String) -> String?, onDi
 @Composable
 private fun SettingsCard(
     modifier: Modifier = Modifier,
-    height: Dp = 88.dp,
+    height: Dp? = 88.dp,
     onClick: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
-    val cardModifier = modifier.fillMaxWidth().height(height)
+    val cardModifier = modifier.fillMaxWidth().let { if (height != null) it.height(height) else it }
     val border = BorderStroke(1.dp, AppPalette.Coral)
     if (onClick != null) {
         Surface(onClick, cardModifier, shape = PanelShape, color = AppPalette.Cream, contentColor = AppPalette.Navy, border = border) {
@@ -724,8 +736,8 @@ private fun SettingsCard(
 // Figma 通知（274:455）。全体をオフにすると各項目は 40% の不透明度でオフ表示になる。
 @Composable
 private fun NotificationSettingsCard(settings: NotificationSettings, onChange: (NotificationSettings) -> Unit) {
-    SettingsCard(height = 234.dp) {
-        Column(Modifier.fillMaxSize().padding(top = 25.dp)) {
+    SettingsCard(height = null) {
+        Column(Modifier.fillMaxWidth().padding(top = 25.dp, bottom = 20.dp)) {
             SettingRow(
                 label = "通知",
                 checked = settings.enabled,
@@ -736,7 +748,7 @@ private fun NotificationSettingsCard(settings: NotificationSettings, onChange: (
             Box(Modifier.padding(start = 36.dp, end = 35.dp).fillMaxWidth().height(1.dp).background(AppPalette.Coral))
             Spacer(Modifier.height(8.dp))
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                NotificationGroup.entries.forEach { group ->
+                FeedbackCategory.entries.forEach { group ->
                     SettingRow(
                         label = group.label,
                         checked = settings.enabled && settings.isOn(group),
@@ -744,9 +756,106 @@ private fun NotificationSettingsCard(settings: NotificationSettings, onChange: (
                         labelStart = 65.dp,
                         enabled = settings.enabled,
                     )
+                    if (group.subcategories.isNotEmpty()) {
+                        var expanded by rememberSaveable(group.name) { mutableStateOf(false) }
+                        val categoryActive = settings.enabled && settings.isOn(group)
+                        val enabledCount = group.subcategories.count { settings.isOn(group, it) }
+                        val summary = if (categoryActive) {
+                            "サブジャンル（$enabledCount/${group.subcategories.size}）"
+                        } else {
+                            "サブジャンル（オフ）"
+                        }
+                        SubcategoryToggleRow(
+                            summary = summary,
+                            expanded = expanded,
+                            active = categoryActive,
+                            onToggle = { expanded = !expanded },
+                        )
+                        AnimatedVisibility(
+                            visible = expanded,
+                            enter = expandVertically() + fadeIn(),
+                            exit = shrinkVertically() + fadeOut(),
+                        ) {
+                            Column(
+                                Modifier.padding(top = 2.dp, bottom = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                group.subcategories.forEach { sub ->
+                                    SubcategorySettingRow(
+                                        label = sub,
+                                        checked = categoryActive && settings.isOn(group, sub),
+                                        enabled = categoryActive,
+                                        onCheckedChange = { onChange(settings.with(group, sub, it)) },
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SubcategoryToggleRow(
+    summary: String,
+    expanded: Boolean,
+    active: Boolean,
+    onToggle: () -> Unit,
+) {
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 90f else 0f,
+        animationSpec = tween(durationMillis = 180),
+        label = "subcategoryChevron",
+    )
+    val tint = AppPalette.Navy.copy(alpha = 0.7f)
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 28.dp)
+            .clickable(role = Role.Button, onClick = onToggle)
+            .padding(start = 72.dp, end = 35.dp, top = 2.dp, bottom = 4.dp)
+            .alpha(if (active) 1f else 0.4f),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Canvas(Modifier.size(10.dp).rotate(chevronRotation)) {
+            val path = Path().apply {
+                moveTo(size.width * 0.3f, size.height * 0.15f)
+                lineTo(size.width * 0.75f, size.height * 0.5f)
+                lineTo(size.width * 0.3f, size.height * 0.85f)
+            }
+            drawPath(
+                path = path,
+                color = tint,
+                style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Text(summary, color = tint, fontSize = 13.sp, fontFamily = LabelFont)
+    }
+}
+
+@Composable
+private fun SubcategorySettingRow(
+    label: String,
+    checked: Boolean,
+    enabled: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 36.dp)
+            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange)
+            .padding(start = 72.dp, end = 35.dp, top = 2.dp, bottom = 2.dp)
+            .alpha(if (enabled) 1f else 0.4f),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            label,
+            Modifier.weight(1f).padding(end = 8.dp),
+            fontSize = 14.sp,
+            lineHeight = 18.sp,
+            fontFamily = LabelFont,
+        )
+        SettingsSwitch(checked, width = 56.dp, height = 28.dp, trackHeight = 20.dp)
     }
 }
 
@@ -772,7 +881,12 @@ private fun SettingRow(
 
 // Figma スイッチ（274:411）。On は Coral の溝に Wine のつまみ、Off は灰色の溝に白いつまみ。
 @Composable
-private fun SettingsSwitch(checked: Boolean) {
+private fun SettingsSwitch(
+    checked: Boolean,
+    width: Dp = 80.dp,
+    height: Dp = 40.dp,
+    trackHeight: Dp = 28.dp,
+) {
     val position by animateFloatAsState(
         targetValue = if (checked) 1f else 0f,
         animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
@@ -780,14 +894,15 @@ private fun SettingsSwitch(checked: Boolean) {
     )
     val track by animateColorAsState(if (checked) AppPalette.Coral else SwitchOffTrack, label = "switchTrack")
     val handle by animateColorAsState(if (checked) AppPalette.Wine else Color.White, label = "switchHandleColor")
-    Box(Modifier.size(width = 80.dp, height = 40.dp)) {
+    val travel = width - height
+    Box(Modifier.size(width = width, height = height)) {
         Box(
-            Modifier.align(Alignment.Center).fillMaxWidth().height(28.dp)
-                .background(track, RoundedCornerShape(40.dp)),
+            Modifier.align(Alignment.Center).fillMaxWidth().height(trackHeight)
+                .background(track, RoundedCornerShape(height)),
         )
         Box(
-            Modifier.offset { IntOffset((40.dp.toPx() * position).roundToInt(), 0) }
-                .size(40.dp).shadow(2.dp, CircleShape).background(handle, CircleShape),
+            Modifier.offset { IntOffset((travel.toPx() * position).roundToInt(), 0) }
+                .size(height).shadow(2.dp, CircleShape).background(handle, CircleShape),
         )
     }
 }
@@ -1056,6 +1171,12 @@ private fun ConversationFeedback(feedback: List<FeedbackItem>, waiting: Boolean)
     }
 }
 
+internal fun feedbackCardIconRes(tone: FeedbackTone?): Int? = when (tone) {
+    FeedbackTone.Alert -> R.drawable.ic_feedback_alert
+    FeedbackTone.Info -> null
+    FeedbackTone.Caution, null -> R.drawable.ic_feedback_warning
+}
+
 @Composable
 internal fun FeedbackCard(item: FeedbackItem) {
     val category = item.category
@@ -1075,6 +1196,7 @@ internal fun FeedbackCard(item: FeedbackItem) {
         FeedbackTone.Info -> null
         else -> BorderStroke(1.dp, AppPalette.Wine)
     }
+    val iconRes = feedbackCardIconRes(category?.tone)
     Surface(
         modifier = Modifier.fillMaxWidth().heightIn(min = 88.dp)
             .semantics { liveRegion = LiveRegionMode.Polite },
@@ -1084,35 +1206,71 @@ internal fun FeedbackCard(item: FeedbackItem) {
         border = outline,
         shadowElevation = 4.dp,
     ) {
-        Box(Modifier.padding(horizontal = 24.dp, vertical = 8.dp)) {
-            Text(
-                category?.label ?: DefaultFeedbackLabel,
-                Modifier.align(Alignment.TopStart),
-                fontSize = 12.sp,
-                lineHeight = 16.sp,
-                fontFamily = LabelFont,
-            )
-            // #112: 用語解説・回答候補は「対象：説明」、失言・敬語は「「発言」：説明」の形で示す。
-            val target = item.targetLabel
-            if (item.pending) {
-                PendingFeedbackBody(target, Modifier.align(Alignment.CenterStart).padding(top = 16.dp))
-            } else {
+        if (iconRes != null) {
+            Column(
+                Modifier.fillMaxWidth().padding(start = 14.dp, end = 20.dp, top = 6.dp, bottom = 12.dp),
+            ) {
                 Text(
-                    buildAnnotatedString {
-                        if (target != null) {
-                            withStyle(SpanStyle(fontSize = 19.sp)) { append(target) }
-                            append("：")
-                        }
-                        append(item.message)
-                    },
-                    Modifier.align(Alignment.CenterStart).padding(top = 16.dp),
-                    fontFamily = if (alert) FontFamily.Serif else DisplayFont,
-                    fontSize = if (target != null) 16.sp else 19.sp,
-                    lineHeight = 24.sp,
-                    fontWeight = if (alert) FontWeight.ExtraBold else FontWeight.Normal,
+                    item.heading,
+                    Modifier.padding(start = 10.dp),
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    fontFamily = LabelFont,
                 )
+                Spacer(Modifier.height(2.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    val iconSize = if (alert) Modifier.size(width = 48.dp, height = 44.dp) else Modifier.size(45.dp)
+                    val iconTag = if (alert) "feedbackIconAlert" else "feedbackIconWarning"
+                    Box(Modifier.size(width = 48.dp, height = 45.dp), contentAlignment = Alignment.Center) {
+                        Image(
+                            painterResource(iconRes),
+                            contentDescription = null,
+                            modifier = iconSize.testTag(iconTag),
+                        )
+                    }
+                    FeedbackCardBody(item, alert, Modifier.weight(1f))
+                }
+            }
+        } else {
+            Box(Modifier.padding(horizontal = 24.dp, vertical = 8.dp)) {
+                Text(
+                    item.heading,
+                    Modifier.align(Alignment.TopStart),
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    fontFamily = LabelFont,
+                )
+                FeedbackCardBody(item, alert = false, Modifier.align(Alignment.CenterStart).padding(top = 16.dp))
             }
         }
+    }
+}
+
+@Composable
+private fun FeedbackCardBody(item: FeedbackItem, alert: Boolean, modifier: Modifier = Modifier) {
+    // #112: 用語解説・回答候補は「対象：説明」、失言・敬語は「「発言」：説明」の形で示す。
+    val target = item.targetLabel
+    if (item.pending) {
+        PendingFeedbackBody(target, modifier)
+    } else {
+        Text(
+            buildAnnotatedString {
+                if (target != null) {
+                    withStyle(SpanStyle(fontSize = 19.sp)) { append(target) }
+                    append(if (item.message.contains('\n')) "：\n" else "：")
+                }
+                append(item.message)
+            },
+            modifier = modifier,
+            fontFamily = if (alert) FontFamily.Serif else DisplayFont,
+            fontSize = if (target != null) 16.sp else 19.sp,
+            lineHeight = 24.sp,
+            fontWeight = if (alert) FontWeight.ExtraBold else FontWeight.Normal,
+        )
     }
 }
 
@@ -1159,7 +1317,6 @@ private fun percent(value: Double) = "${(value * 100).roundToInt()}%"
 private val OtherSpeakerAlternate = lerp(AppPalette.Peach, AppPalette.Cream, 0.5f)
 private val SwitchOffTrack = Color(0xFF9E9E9E)
 
-private const val DefaultFeedbackLabel = "警告"
 private const val BalanceWarningPrefix = "発話の偏り  ·  "
 
 internal fun BalanceWarning.message() = BalanceWarningPrefix + detail()
