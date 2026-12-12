@@ -967,6 +967,7 @@ export class Relay {
         this.onTiming = onTiming;   // カードが最初に出たときの判定の内訳 (id, { askStart, first, partial })。測定ツール用
         this.onCard = onCard;       // カードの追加・更新・削除（{ id, category, target, message, pending } / { id, removed: true }）
         this.history = [];          // 判定済みの直近の発言（文脈として使う。RECENT_LINES 件まで）
+        this.historyEntries = [];   // 話者切替時の再構築用（{ rawSpeaker, text }、RECENT_LINES 件まで）
         this.pending = [];          // まだ Gemini に送っていない発言 { speaker, text, role }
         this.judging = [];          // 判定中（履歴にはまだ入っていない）の発言
         this.live = liveChannel ?? new RealtimeChannel(this.config);
@@ -1091,14 +1092,48 @@ export class Relay {
         this.config.selfIdentified = Boolean(value);
     }
 
+    /** 手動で「自分の声」を切り替えたときに、待機中・履歴・要約キュー・本人発言キャッシュの話者表記を差し替える。 */
+    remapSelfSpeakers(selfLabels) {
+        const set = selfLabels instanceof Set ? selfLabels : new Set(selfLabels ? [selfLabels] : []);
+        this.config.selfIdentified = set.size > 0;
+        const displayOf = raw => (set.has(raw) ? SELF_SPEAKER : speakerLabel(raw));
+        const roleOf = raw => (set.size === 0 ? 'any' : set.has(raw) ? 'self' : raw === UNKNOWN_SPEAKER ? 'unknown' : 'other');
+
+        for (const item of this.pending) {
+            const raw = item.rawSpeaker ?? item.speaker;
+            item.speaker = displayOf(raw);
+            item.role = roleOf(raw);
+        }
+        this.history = this.historyEntries.map(entry => `${displayOf(entry.rawSpeaker)}: ${entry.text}`);
+        for (const entry of this.transcript.values()) {
+            if (typeof entry?.rawSpeaker === 'string' && typeof entry?.content === 'string') {
+                entry.text = `${displayOf(entry.rawSpeaker)}: ${entry.content}`;
+            }
+        }
+        this.summaryQueue = this.summaryQueue.map(line => {
+            const match = /^\[#(\d+)\]\s*/.exec(line);
+            const entry = match && this.transcript.get(Number(match[1]));
+            return entry ? `[#${match[1]}] ${entry.text}` : line;
+        });
+        this.selfLines = [];
+        for (const entry of this.transcript.values()) {
+            if (typeof entry?.rawSpeaker === 'string' && set.has(entry.rawSpeaker) && typeof entry?.content === 'string') {
+                this.selfLines.push(normalizeTerm(entry.content));
+            }
+        }
+        if (this.selfLines.length > 200) this.selfLines.splice(0, this.selfLines.length - 200);
+        this.selfPartial = '';
+    }
+
     /** 確定した文字起こしを受け取るたびに呼ぶ。 */
-    onLine(speaker, text) {
+    onLine(speaker, text, rawSpeaker = speaker) {
         const trimmed = String(text ?? '').trim();
         if (!trimmed || !this.accepting) return;
         // 文が確定した。実行中の先行判定は止めず、遅れて届く用語解説だけ出す（回答候補は確定後の判定に任せる）
         this.earlyRuns.forEach(run => { run.superseded = true; });
         this.early.run = null;
         this.early.sentLength = 0;
+        const raw = String(rawSpeaker ?? '');
         const label = speakerLabel(String(speaker ?? ''));
         const role = speakerRole(String(speaker ?? ''), this.config.selfIdentified);
         if (role === 'self') {
@@ -1111,9 +1146,9 @@ export class Relay {
         // 同じ発言の途中結果と確定は同じ番号にする（回答候補の件数を、先行判定と確定後の判定を合わせて数えるため）
         const utterance = `${label}#${this.utteranceCounts.get(label) ?? 0}`;
         this.utteranceCounts.set(label, (this.utteranceCounts.get(label) ?? 0) + 1);
-        this.pending.push({ speaker: label, text: trimmed, role, utterance });
+        this.pending.push({ speaker: label, rawSpeaker: raw, text: trimmed, role, utterance });
         this.summaryQueue.push(`[#${++this.lineCount}] ${label}: ${trimmed}`);
-        this.transcript.set(this.lineCount, { text: `${label}: ${trimmed}`, time: Date.now() });
+        this.transcript.set(this.lineCount, { text: `${label}: ${trimmed}`, rawSpeaker: raw, content: trimmed, time: Date.now() });
         if (this.transcript.size > MAX_TRANSCRIPT_LINES) this.transcript.delete(this.transcript.keys().next().value);
         this.wake?.();
     }
@@ -1586,8 +1621,10 @@ export class Relay {
                 }
 
                 this.history.push(...lines.map(line => `${line.speaker}: ${line.text}`));
+                this.historyEntries.push(...lines.map(line => ({ rawSpeaker: line.rawSpeaker ?? line.speaker, text: line.text })));
                 this.judging = [];
                 if (this.history.length > RECENT_LINES) this.history.splice(0, this.history.length - RECENT_LINES);
+                if (this.historyEntries.length > RECENT_LINES) this.historyEntries.splice(0, this.historyEntries.length - RECENT_LINES);
             }
         } finally {
             this.stopped = true;

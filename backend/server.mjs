@@ -127,10 +127,15 @@ export function createBackend({
         }
     }
 
+    function activeSelfLabels(session) {
+        return session.selfLabels?.size ? session.selfLabels : undefined;
+    }
+
     /** 会話の進め方の警告（質問なし・沈黙・一人語り）を判定し、新しいものを feedbackItems に追加する。 */
-    function checkWarnings(session, words, identifiers) {
-        if (!identifiers || session.mode === 'enroll') return;
-        const items = detectConversationWarnings(words, session.bytes / BYTES_PER_SECOND, SELF_LABEL, session.warningState);
+    function checkWarnings(session, words) {
+        const selfLabels = activeSelfLabels(session);
+        if (!selfLabels || session.mode === 'enroll') return;
+        const items = detectConversationWarnings(words, session.bytes / BYTES_PER_SECOND, selfLabels, session.warningState);
         for (const item of items) {
             console.log(`   ★ 警告 [${session.id}]: ${item.subcategory}`);
             session.feedback.push(formatFeedbackItem(item));
@@ -143,47 +148,54 @@ export function createBackend({
         const words = [];
         session.realtimeWords = words;
         session.realtimeIdentifiers = identifiers;
+        const isSelf = raw => session.selfLabels.has(raw);
         return streamAudio({
             partial(text, speaker, continuing, sentenceText) {
-                const selfLabel = identifiers ? SELF_LABEL : undefined;
+                const selfLabels = activeSelfLabels(session);
                 session.partialTranscript = text;
-                session.partialIsSelf = Boolean(identifiers && speaker === SELF_LABEL);
+                session.partialRawSpeaker = text && speaker ? speaker : undefined;
+                session.partialIsSelf = Boolean(text && speaker && isSelf(speaker));
                 // 話者が確定した暫定だけ番号を付け、確定済みの文が続いていれば同じ行に足す
                 session.partialSpeaker = text && speaker
-                    ? speakerNumber(words, speaker, selfLabel) : undefined;
+                    ? speakerNumber(words, speaker, selfLabels) : undefined;
                 session.partialContinues = Boolean(text && continuing);
                 notify(session, 'state');
                 // 文が確定する前でも、用語解説・回答候補だけ先に判定させる
                 if (session.relay && speaker && sentenceText) {
-                    session.relay.onPartial(speaker === SELF_LABEL ? '本人' : speaker, sentenceText);
+                    session.relay.onPartial(isSelf(speaker) ? '本人' : speaker, sentenceText);
                 }
             },
             final(segments, end, relayLines) {
                 session.partialTranscript = '';
+                session.partialRawSpeaker = undefined;
                 session.partialIsSelf = false;
                 session.partialSpeaker = undefined;
                 session.partialContinues = false;
+                const selfLabels = activeSelfLabels(session);
                 if (session.mode !== 'enroll') {
                     words.push(...segments);
-                    session.analysis = summarize(words, session.bytes / BYTES_PER_SECOND, identifiers ? SELF_LABEL : undefined);
+                    session.analysis = summarize(words, session.bytes / BYTES_PER_SECOND, selfLabels);
                 };
                 notify(session, 'state');
                 if (session.relay) {
                     // 本人と他者、すべての確定発言を Gemini に送って分析する
                     for (const line of relayLines) {
-                        session.relay.onLine(line.speaker === SELF_LABEL ? '本人' : line.speaker, line.text);
+                        session.relay.onLine(isSelf(line.speaker) ? '本人' : line.speaker, line.text, line.speaker);
                     }
                 }
+                const atSeconds = session.bytes / BYTES_PER_SECOND;
                 for (const line of relayLines) {
-                    if (identifiers && line.speaker === SELF_LABEL) noteQuestion(session.warningState, line.text, session.bytes / BYTES_PER_SECOND);
+                    session.realtimeLines.push({ speaker: line.speaker, text: line.text, atSeconds });
+                    if (isSelf(line.speaker)) noteQuestion(session.warningState, line.text, atSeconds);
                 }
-                checkWarnings(session, words, identifiers);
+                checkWarnings(session, words);
                 if (Number.isFinite(end)) {
                     session.analyzedBytes = Math.max(session.analyzedBytes, Math.min(session.bytes, Math.round(end * BYTES_PER_SECOND)));
                 }
             },
             async complete(voiceProfile) {
                 session.partialTranscript = '';
+                session.partialRawSpeaker = undefined;
                 session.partialIsSelf = false;
                 session.partialSpeaker = undefined;
                 session.partialContinues = false;
@@ -202,9 +214,13 @@ export function createBackend({
                 session.status = 'complete';
             },
             warning(message) { session.error = message; },
-            selfUnidentified() { session.relay?.setSelfIdentified?.(false); },
+            selfUnidentified() {
+                session.selfLabels.clear();
+                session.relay?.setSelfIdentified?.(false);
+            },
             error(message) {
                 session.partialTranscript = '';
+                session.partialRawSpeaker = undefined;
                 session.partialIsSelf = false;
                 session.partialSpeaker = undefined;
                 session.partialContinues = false;
@@ -361,6 +377,7 @@ export function createBackend({
                 attemptedBytes: 0, analyzedBytes: 0, running: false, finished: false,
                 lastSeen: Date.now(), error: null, analysis: summarize([], 0), aiAnswer: '', feedback: [], feedbackItems: [], relay: null,
                 cards: new Map(), listeners: new Set(), warningState: createWarningState(),
+                selfLabels: new Set(identifiers ? [SELF_LABEL] : []), realtimeLines: [], partialRawSpeaker: undefined,
             };
 
             if (mode === 'microphone' && streamAudio && relayEnabled && geminiApiKey) {
@@ -424,12 +441,67 @@ export function createBackend({
             return reply(response, 201, readState(session));
         }
 
-        const match = /^\/sessions\/([a-f0-9-]+)(?:\/(finish|events|audio\/(\d+)))?$/.exec(pathname);
+        const match = /^\/sessions\/([a-f0-9-]+)(?:\/(finish|events|self-speaker|audio\/(\d+)))?$/.exec(pathname);
         const session = match && sessions.get(match[1]);
         if (!session) throw new RequestError(404, 'セッションが見つかりません。');
         session.lastSeen = Date.now();
         if (method === 'GET' && !match[2]) return reply(response, 200, readState(session));
         if (method === 'GET' && match[2] === 'events') return streamEvents(session, request, response);
+        if (method === 'PUT' && match[2] === 'self-speaker') {
+            if (session.mode === 'enroll' || session.status !== 'recording') {
+                throw new RequestError(409, '会話の録音中のみ自分の話を切り替えられます。');
+            }
+            const pieces = [];
+            let size = 0;
+            for await (const piece of request) {
+                size += piece.length;
+                if (size > 4096) throw new RequestError(413, 'リクエストが大きすぎます。');
+                pieces.push(piece);
+            }
+            let body;
+            try {
+                body = JSON.parse(Buffer.concat(pieces).toString('utf8'));
+            } catch {
+                throw new RequestError(400, '話者指定の JSON が不正です。');
+            }
+            let keys;
+            if (Array.isArray(body?.speakerKeys)) {
+                keys = body.speakerKeys;
+            } else if (body?.speakerKey === null) {
+                keys = [];
+            } else if (typeof body?.speakerKey === 'string') {
+                keys = [body.speakerKey];
+            } else {
+                throw new RequestError(400, 'speakerKey が不正です。');
+            }
+            const known = new Set(
+                (session.realtimeWords ?? [])
+                    .map(word => word?.speaker)
+                    .filter(label => typeof label === 'string' && label && label !== 'UU'),
+            );
+            if (session.partialRawSpeaker && session.partialRawSpeaker !== 'UU') known.add(session.partialRawSpeaker);
+            const normalized = [];
+            for (const key of keys) {
+                if (typeof key !== 'string' || !key || key === 'UU' || !known.has(key)) {
+                    throw new RequestError(400, '指定された話者が見つかりません。');
+                }
+                if (!normalized.includes(key)) normalized.push(key);
+            }
+            session.selfLabels = new Set(normalized);
+            const selfLabels = activeSelfLabels(session);
+            session.analysis = summarize(session.realtimeWords ?? [], session.bytes / BYTES_PER_SECOND, selfLabels);
+            if (session.partialTranscript && session.partialRawSpeaker) {
+                session.partialIsSelf = session.selfLabels.has(session.partialRawSpeaker);
+                session.partialSpeaker = speakerNumber(session.realtimeWords ?? [], session.partialRawSpeaker, selfLabels);
+            }
+            session.warningState.lastQuestionAt = null;
+            for (const line of session.realtimeLines) {
+                if (session.selfLabels.has(line.speaker)) noteQuestion(session.warningState, line.text, line.atSeconds);
+            }
+            session.relay?.remapSelfSpeakers?.(session.selfLabels);
+            notify(session, 'state');
+            return reply(response, 200, readState(session));
+        }
         if (method === 'POST' && match[2] === 'finish') {
             if (!session.finished && session.status === 'recording') {
                 session.finished = true;
@@ -473,7 +545,7 @@ export function createBackend({
             if (session.stream) {
                 session.stream.send(chunk);
                 // 沈黙は発言が届かない間に起きるため、音声が届くたびに確認する（認識の途中の発言があるときは沈黙ではない）
-                if (session.realtimeWords && !session.partialTranscript) checkWarnings(session, session.realtimeWords, session.realtimeIdentifiers);
+                if (session.realtimeWords && !session.partialTranscript) checkWarnings(session, session.realtimeWords);
             } else {
                 session.chunks.push(chunk);
                 scheduleAnalysis(session);

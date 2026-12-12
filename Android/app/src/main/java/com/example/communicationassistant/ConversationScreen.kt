@@ -136,6 +136,8 @@ internal fun ConversationScreen(
     stop: () -> Unit,
     updateNotificationSettings: (NotificationSettings) -> Unit = {},
     updateServerUrl: (String) -> String? = { null },
+    appendVoice: () -> Unit = { start(true) },
+    selectSelfSpeaker: (String) -> Unit = {},
 ) {
     var selectedLogId by rememberSaveable { mutableStateOf<String?>(null) }
     var reviewedSessionId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -187,9 +189,10 @@ internal fun ConversationScreen(
                 label = "conversationPage",
             ) { page ->
                 when (page) {
-                    ConversationPage.Recording -> RecordingScreen(state, onStop = stop)
+                    ConversationPage.Recording -> RecordingScreen(state, onStop = stop, onSelectSelfSpeaker = selectSelfSpeaker)
                     ConversationPage.Settings -> SettingsScreen(
                         voiceRegistered = state.voiceRegistered,
+                        voiceClipCount = if (state.voiceRegistered) maxOf(1, state.voiceClipCount) else 0,
                         settings = state.notificationSettings,
                         onBack = { showSettings = false },
                         onVoiceRegistration = { showVoiceSheet = true },
@@ -235,7 +238,7 @@ internal fun ConversationScreen(
                             ) {
                                 Spacer(Modifier.height(45.dp))
                                 if (active && state.enrolling) {
-                                    Text("静かな場所で一人で約20秒話してください。")
+                                    Text("静かな場所で一人で普段通り話してください（最大30秒）。")
                                 } else if (!active) {
                                     Text("過去の会話", fontSize = 19.sp, fontFamily = DisplayFont)
                                     if (!state.voiceRegistered) {
@@ -288,6 +291,7 @@ internal fun ConversationScreen(
         VoiceRegistrationSheet(
             state = state,
             onRecord = { start(true) },
+            onAppendVoice = appendVoice,
             onStop = stop,
             onDismiss = { showVoiceSheet = false },
         )
@@ -452,8 +456,13 @@ internal fun ConversationButton(
 }
 
 @Composable
-private fun RecordingScreen(state: SessionUiState, onStop: () -> Unit) {
+private fun RecordingScreen(
+    state: SessionUiState,
+    onStop: () -> Unit,
+    onSelectSelfSpeaker: (String) -> Unit = {},
+) {
     var confirmStop by rememberSaveable { mutableStateOf(false) }
+    var showSelfSpeakerSheet by rememberSaveable { mutableStateOf(false) }
     val canStop = state.phase != Phase.Finishing
     val elapsed = recordingTime(state.recordingStartedAtMillis)
     val phaseText = when (state.phase) {
@@ -461,6 +470,9 @@ private fun RecordingScreen(state: SessionUiState, onStop: () -> Unit) {
         Phase.Finishing -> "集計中"
         else -> "会話中"
     }
+    val selectableSpeakers = state.result?.speakers.orEmpty()
+        .filter { !it.key.isNullOrEmpty() && it.key != "UU" }
+        .sortedBy { it.id }
 
     BackHandler { if (canStop) confirmStop = true }
 
@@ -489,10 +501,30 @@ private fun RecordingScreen(state: SessionUiState, onStop: () -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 SpeechBalance(state.result?.speakers.orEmpty())
-                TranscriptPanel(state.result)
+                state.error?.let { Notice(it, urgent = true) }
+                TranscriptPanel(
+                    state.result,
+                    onSelectSelfSpeakerClick = if (selectableSpeakers.isNotEmpty()) {
+                        { showSelfSpeakerSheet = true }
+                    } else {
+                        null
+                    },
+                )
                 ConversationFeedback(state.liveFeedback, waiting = true)
             }
         }
+    }
+
+    if (showSelfSpeakerSheet && selectableSpeakers.isNotEmpty()) {
+        SelfSpeakerSheet(
+            speakers = selectableSpeakers,
+            segments = state.result?.segments.orEmpty(),
+            onSelect = { key ->
+                showSelfSpeakerSheet = false
+                onSelectSelfSpeaker(key)
+            },
+            onDismiss = { showSelfSpeakerSheet = false },
+        )
     }
 
     if (confirmStop && canStop) {
@@ -611,6 +643,7 @@ private fun SettingsScreen(
     onSettingsChange: (NotificationSettings) -> Unit,
     serverUrl: String? = null,
     onServerUrlChange: (String) -> String? = { null },
+    voiceClipCount: Int = if (voiceRegistered) 1 else 0,
 ) {
     var editingServerUrl by rememberSaveable { mutableStateOf(false) }
     if (editingServerUrl && serverUrl != null) {
@@ -631,7 +664,7 @@ private fun SettingsScreen(
                     ) {
                         Text("声の登録", Modifier.weight(1f), fontSize = 19.sp, fontFamily = DisplayFont)
                         Text(
-                            if (voiceRegistered) "登録済み" else "未登録",
+                            if (voiceRegistered) "登録済み（${voiceClipCount}件）" else "未登録",
                             color = if (voiceRegistered) AppPalette.Navy.copy(alpha = 0.6f) else AppPalette.Coral,
                             fontSize = 13.sp,
                             fontFamily = LabelFont,
@@ -907,12 +940,13 @@ private fun SettingsSwitch(
     }
 }
 
-// Figma 音声登録ボトムアップ（284:603）。マイクを押すと録音し、読み終えて再度押すか約20秒で登録する。
+// Figma 音声登録ボトムアップ（284:603）。マイクを押すと録音し、読み終えて再度押すか最大30秒で登録する。
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun VoiceRegistrationSheet(
     state: SessionUiState,
     onRecord: () -> Unit,
+    onAppendVoice: () -> Unit,
     onStop: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -923,11 +957,12 @@ private fun VoiceRegistrationSheet(
         confirmValueChange = { it != SheetValue.Hidden || !busy },
     )
     var started by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(enrolling, state.phase) {
+    val clipCount = if (state.voiceRegistered) maxOf(1, state.voiceClipCount) else 0
+    LaunchedEffect(enrolling, state.phase, clipCount) {
         if (enrolling) {
             started = true
-        } else if (started && state.enrolling && state.phase == Phase.Complete) {
-            // 登録できたらシートを閉じる。ホームに「自分の声を登録しました」が表示される。
+        } else if (started && state.enrolling && state.phase == Phase.Complete && clipCount >= 2) {
+            // 2回目以降の追加登録まで完了したらシートを閉じる。1回目は続けて2回目の追加登録を案内する。
             sheetState.hide()
             onDismiss()
         }
@@ -935,13 +970,16 @@ private fun VoiceRegistrationSheet(
     val sheetHeight = LocalConfiguration.current.screenHeightDp.dp * 0.625f
     val recording = enrolling && state.phase == Phase.Recording
     val elapsed = recordingTime(state.recordingStartedAtMillis.takeIf { recording })
+    val prompt = EnrollmentPrompts[minOf(clipCount, EnrollmentPrompts.lastIndex)]
     val status = when {
         enrolling && state.phase == Phase.Connecting -> "接続中…"
         recording -> "録音中 ${elapsed ?: "0:00"}　読み終えたらマイクを押してください。"
         enrolling -> "登録中…"
         started && state.enrolling && state.phase == Phase.Failed -> state.error ?: "登録できませんでした。もう一度お試しください。"
+        started && state.enrolling && state.phase == Phase.Complete && clipCount == 1 ->
+            "1回目の声を登録しました。スマホを少し離して2回目を追加すると、似た声との判別精度が上がります。"
         !state.voiceRegistered -> "会話を始めるには、自分の声の登録が必要です。"
-        else -> "登録済みです。マイクを押すと登録し直せます。"
+        else -> "登録済み（${clipCount}件）です。マイクを押すと別の環境・話し方を追加登録できます。"
     }
 
     ModalBottomSheet(
@@ -962,15 +1000,22 @@ private fun VoiceRegistrationSheet(
             Modifier.fillMaxWidth().height(sheetHeight - 18.dp)
                 .padding(start = 50.dp, end = 50.dp, top = 37.dp, bottom = 10.dp),
         ) {
-            Text("マイクボタンを押して次の文章を声に出して読んでください", fontSize = 20.sp, lineHeight = 25.sp, fontFamily = DisplayFont)
+            Text(prompt.title, fontSize = 20.sp, lineHeight = 25.sp, fontFamily = DisplayFont)
             Spacer(Modifier.height(12.dp))
             Column(
                 Modifier.weight(1f).fillMaxWidth().persistentVerticalScroll(
                     rememberScrollState(), endInset = 0.dp, thumbColor = AppPalette.Cream.copy(alpha = 0.60f),
                 ).padding(horizontal = 7.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text(EnrollmentScript, fontSize = 16.sp, lineHeight = 22.sp, fontFamily = LabelFont)
+                Text(
+                    prompt.guidance,
+                    color = AppPalette.Cream.copy(alpha = 0.8f),
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    fontFamily = LabelFont,
+                )
+                Text(prompt.script, fontSize = 16.sp, lineHeight = 22.sp, fontFamily = LabelFont)
                 Text(
                     status,
                     Modifier.semantics { liveRegion = LiveRegionMode.Polite },
@@ -983,19 +1028,65 @@ private fun VoiceRegistrationSheet(
             val canTap = !enrolling || recording
             Image(
                 painterResource(if (enrolling) R.drawable.voice_mic_active else R.drawable.voice_mic_idle),
-                contentDescription = if (recording) "録音を終了して登録" else "録音開始",
+                contentDescription = if (recording) "録音を終了して登録" else if (state.voiceRegistered) "追加の声を録音開始" else "録音開始",
                 modifier = Modifier.align(Alignment.CenterHorizontally)
                     .offset(y = if (enrolling) 10.dp else 0.dp)
                     .size(88.dp).clip(CircleShape)
-                    .clickable(enabled = canTap, role = Role.Button) { if (recording) onStop() else onRecord() },
+                    .clickable(enabled = canTap, role = Role.Button) {
+                        when {
+                            recording -> onStop()
+                            state.voiceRegistered -> onAppendVoice()
+                            else -> onRecord()
+                        }
+                    },
             )
+            if (state.voiceRegistered && !enrolling) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(onClick = onRecord) {
+                        Text("最初から登録し直す", color = AppPalette.Cream.copy(alpha = 0.8f), fontSize = 12.sp, fontFamily = LabelFont)
+                    }
+                    TextButton(onClick = onDismiss) {
+                        Text("完了", color = AppPalette.Peach, fontSize = 13.sp, fontFamily = DisplayFont)
+                    }
+                }
+            }
         }
     }
 }
 
+private data class EnrollmentPrompt(
+    val title: String,
+    val guidance: String,
+    val script: String,
+)
+
 internal const val EnrollmentScript =
-    "「今日は天気も良くて、お出かけ日和ですね。最近気になっていたカフェがあるので、あとで行ってみませんか？" +
-        "美味しいコーヒーとケーキがあるみたいなんです。それでは、今日も一日よろしくお願いします。」"
+    "「えーっと、昨日友達と話してたんだけどさ、最近ちょっと気になっているお店があるんだよね。" +
+        "コーヒーも美味しいらしいし、今度よかったら一緒に行ってみない？ あ、そういえば週末って何か予定入ってる？ もし空いてたら教えてね。」"
+
+private val EnrollmentPrompts = listOf(
+    EnrollmentPrompt(
+        title = "マイクボタンを押して次の文章を声に出して読んでください",
+        guidance = "1回目: 普段会話するときと同じ距離・話し方で読んでください。",
+        script = EnrollmentScript,
+    ),
+    EnrollmentPrompt(
+        title = "2回目の声を追加すると判別精度が上がります",
+        guidance = "2回目: スマホを机に置くなど、少し離した状態で話すと似た声と区別しやすくなります。",
+        script = "「なるほどね、たしかにそれは面白そうかも。個人的にはもう少し落ち着いた感じの方が好きなんだけど、" +
+            "みんなはどう思う？ うんうん、わかるよ。じゃあとりあえず行ってみてから決めようか。楽しみだなあ。」",
+    ),
+    EnrollmentPrompt(
+        title = "別の話し方でさらに精度を高められます",
+        guidance = "3回目以降: 少し早口や落ち着いた声など、別のトーンで追加するとさらに安定します。",
+        script = "「あー、それ前に聞いたことある気がするな。名前なんだっけ、えーと、すぐ出てこないや。" +
+            "まあいいや、あとで調べておくよ。それよりさ、最近ハマってることとか何かある？ おすすめあったら聞いてみたいな。」",
+    ),
+)
 
 @Composable
 internal fun SpeechBalance(
@@ -1079,7 +1170,11 @@ internal fun SpeechBalance(
 }
 
 @Composable
-private fun TranscriptPanel(result: SessionResult?, live: Boolean = true) {
+private fun TranscriptPanel(
+    result: SessionResult?,
+    live: Boolean = true,
+    onSelectSelfSpeakerClick: (() -> Unit)? = null,
+) {
     val partial = result?.partialTranscript?.takeIf { live }
     val transcript = remember(result?.segments, partial, result?.partialSpeaker, result?.partialContinues, result?.partialIsSelf) {
         transcriptLines(result, includePartial = live).joinToString("\n")
@@ -1087,13 +1182,32 @@ private fun TranscriptPanel(result: SessionResult?, live: Boolean = true) {
     if (!live && transcript.isEmpty()) return
 
     Column(Modifier.fillMaxWidth()) {
-        Text(
-            "文字起こし",
-            Modifier.padding(start = 8.dp),
-            fontFamily = DisplayFont,
-            fontSize = 16.sp,
-            lineHeight = 19.sp,
-        )
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "文字起こし",
+                Modifier.padding(start = 8.dp),
+                fontFamily = DisplayFont,
+                fontSize = 16.sp,
+                lineHeight = 19.sp,
+            )
+            if (live && onSelectSelfSpeakerClick != null) {
+                TextButton(
+                    onClick = onSelectSelfSpeakerClick,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        "自分の声を選択",
+                        color = AppPalette.Coral,
+                        fontSize = 13.sp,
+                        fontFamily = DisplayFont,
+                    )
+                }
+            }
+        }
         if (!live) {
             Text(
                 transcript,
@@ -1148,6 +1262,109 @@ internal fun transcriptLines(result: SessionResult?, includePartial: Boolean = t
         lines += "${speaker?.let(::speakerName) ?: "…"}：$partial"
     }
     return lines
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SelfSpeakerSheet(
+    speakers: List<Speaker>,
+    segments: List<TranscriptSegment>,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shape = EndingSheetShape,
+        containerColor = AppPalette.Navy,
+        contentColor = AppPalette.Cream,
+        scrimColor = Color.Black.copy(alpha = 0.25f),
+        dragHandle = {
+            Box(
+                Modifier.padding(top = 12.dp).size(width = 140.dp, height = 6.dp)
+                    .background(AppPalette.Cream.copy(alpha = 0.4f), RoundedCornerShape(75.dp)),
+            )
+        },
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("自分の声を選択", fontSize = 20.sp, lineHeight = 25.sp, fontFamily = DisplayFont)
+            Text(
+                "自分の発言に割り振られている話者を選ぶと、発話割合と以降の判定に反映されます。",
+                color = AppPalette.Cream.copy(alpha = 0.8f),
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                fontFamily = LabelFont,
+            )
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = 320.dp).persistentVerticalScroll(
+                    rememberScrollState(), endInset = 0.dp, thumbColor = AppPalette.Cream.copy(alpha = 0.60f),
+                ),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                speakers.forEach { speaker ->
+                    val key = speaker.key ?: return@forEach
+                    val preview = segments.asSequence()
+                        .filter { it.speaker == speaker.id }
+                        .toList()
+                        .takeLast(2)
+                        .joinToString("\n") { it.text }
+                        .ifEmpty { "（発話テキストなし）" }
+                    val isCurrentSelf = speaker.id == 0
+                    Surface(
+                        onClick = { onSelect(key) },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = PanelShape,
+                        color = if (isCurrentSelf) AppPalette.Coral.copy(alpha = 0.2f) else Color.White.copy(alpha = 0.08f),
+                        contentColor = AppPalette.Cream,
+                        border = BorderStroke(1.dp, if (isCurrentSelf) AppPalette.Peach else AppPalette.Cream.copy(alpha = 0.25f)),
+                    ) {
+                        Column(
+                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    "${speakerName(speaker.id)}  (${percent(speaker.share)})",
+                                    fontSize = 16.sp,
+                                    fontFamily = DisplayFont,
+                                )
+                                if (isCurrentSelf) {
+                                    Text(
+                                        "現在の自分",
+                                        color = AppPalette.Peach,
+                                        fontSize = 12.sp,
+                                        fontFamily = DisplayFont,
+                                    )
+                                }
+                            }
+                            Text(
+                                preview,
+                                color = AppPalette.Cream.copy(alpha = 0.85f),
+                                fontSize = 13.sp,
+                                lineHeight = 18.sp,
+                                fontFamily = LabelFont,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = onDismiss) {
+                    Text("閉じる", color = AppPalette.Peach, fontSize = 13.sp, fontFamily = DisplayFont)
+                }
+            }
+        }
+    }
 }
 
 internal fun speakerName(id: Int) = if (id == 0) "自分" else "話者$id"
