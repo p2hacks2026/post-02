@@ -126,3 +126,77 @@ export function demoSegments(duration) {
     }
     return segments;
 }
+
+// ========== 会話の進め方の警告（サーバーの統計で判定する。feedbackItems の category「警告」） ==========
+export const WARNING_CATEGORY = '警告';
+const MONOLOGUE_SECONDS = 60;          // 本人が相手に割り込まれず話し続けた時間がこれ以上なら「一人語り」
+const MONOLOGUE_COOLDOWN_SECONDS = 120;
+const NO_QUESTION_SECONDS = 180;       // 本人がこれ以上質問していなければ「質問なし」
+const NO_QUESTION_COOLDOWN_SECONDS = 180;
+const SILENCE_SECONDS = 10;            // 誰も話していない時間がこれ以上なら「沈黙」
+const SILENCE_MIN_SPEECH_SECONDS = 20; // 会話が始まっていると見なす最低限の発話量（録音の冒頭の無音では出さない）
+const QUESTION_PATTERN = /[？?]|(?:か|かな|かね|の|だっけ|でしょうか)[。、\s]*$/;
+
+export const WARNING_MESSAGES = {
+    一人語り: '長く話し続けています。相手に話を振ってみては。',
+    質問なし: '相手への質問がしばらくありません。今の話題について聞いてみると広がりやすいです。',
+    沈黙: '少し間が空いています。相手の話に戻るか、新しい話題を出してみては。',
+};
+
+export function createWarningState() {
+    return { lastFired: {}, silenceFor: null, lastQuestionAt: null };
+}
+
+/** 本人の確定した1文が質問なら、その時刻（録音の位置、秒）を記録する。文単位の判定が必要なため、単語ごとの発言ではなく文を渡す。 */
+export function noteQuestion(state, text, atSeconds) {
+    if (QUESTION_PATTERN.test(String(text ?? '').trim()) && Number.isFinite(atSeconds)) state.lastQuestionAt = atSeconds;
+}
+
+/**
+ * 確定した発言（話者ラベル付き）と現在の録音位置から、会話の進め方の警告を返す。
+ * 本人（selfLabel）が分からない場合は、本人への助言ができないため何も返さない。
+ * 同じ種類は一定時間出さず、沈黙は無音の区間ごとに1回だけ出す。state は呼び出し側が保持する。
+ * 本人の質問の時刻は noteQuestion で state に記録しておく。
+ * @returns {{ category: string, subcategory: string, message: string }[]}
+ */
+export function detectConversationWarnings(rawSegments, nowSeconds, selfLabel, state) {
+    if (!selfLabel || !Number.isFinite(nowSeconds)) return [];
+    const ordered = rawSegments
+        .filter(segment => segment && typeof segment.speaker === 'string' && Number.isFinite(segment.start) && Number.isFinite(segment.end))
+        .sort((left, right) => left.start - right.start || left.end - right.end);
+    if (!ordered.length) return [];
+
+    const speech = ordered.reduce((sum, segment) => sum + Math.max(0, segment.end - segment.start), 0);
+    const lastEnd = Math.max(...ordered.map(segment => segment.end));
+    const items = [];
+    const fire = (subcategory, cooldown) => {
+        if (cooldown && nowSeconds - (state.lastFired[subcategory] ?? -Infinity) < cooldown) return;
+        state.lastFired[subcategory] = nowSeconds;
+        items.push({ category: WARNING_CATEGORY, subcategory, message: WARNING_MESSAGES[subcategory] });
+    };
+
+    // 一人語り: 末尾から、本人以外が割り込まない連続した発話（間が TURN_GAP_SECONDS 以内）の長さを測る
+    const last = ordered.at(-1);
+    if (last.speaker === selfLabel && nowSeconds - last.end <= TURN_GAP_SECONDS * 2) {
+        let begin = last.start;
+        for (let index = ordered.length - 2; index >= 0; index--) {
+            const segment = ordered[index];
+            if (segment.speaker !== selfLabel || begin - segment.end > TURN_GAP_SECONDS) break;
+            begin = segment.start;
+        }
+        if (last.end - begin >= MONOLOGUE_SECONDS) fire('一人語り', MONOLOGUE_COOLDOWN_SECONDS);
+    }
+
+    // 質問なし: 相手も話している会話で、本人の最後の質問（なければ会話の最初）から一定時間たっている
+    if (ordered.some(segment => segment.speaker !== selfLabel)) {
+        const since = state.lastQuestionAt ?? ordered[0].start;
+        if (nowSeconds - since >= NO_QUESTION_SECONDS) fire('質問なし', NO_QUESTION_COOLDOWN_SECONDS);
+    }
+
+    // 沈黙: 最後の発話から一定時間、誰も話していない。同じ無音の区間では1回だけ出す
+    if (speech >= SILENCE_MIN_SPEECH_SECONDS && nowSeconds - lastEnd >= SILENCE_SECONDS && state.silenceFor !== lastEnd) {
+        state.silenceFor = lastEnd;
+        items.push({ category: WARNING_CATEGORY, subcategory: '沈黙', message: WARNING_MESSAGES.沈黙 });
+    }
+    return items;
+}
