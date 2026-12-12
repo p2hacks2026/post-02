@@ -115,4 +115,20 @@ class SessionFeedbackTest {
             result.feedbackEntries(),
         )
     }
+
+    @Test
+    fun readsSpeakerKeysWhenPresentAndAllowsOmission() {
+        val result = SessionClient().parseResult(
+            org.json.JSONObject(
+                """
+                {"id":"s","status":"recording","receivedSeconds":1,"analyzedSeconds":1,
+                 "speakers":[
+                   {"speaker":0,"key":"S2","seconds":3.5,"turns":2,"share":0.7},
+                   {"speaker":1,"seconds":1.5,"turns":1,"share":0.3}
+                 ]}
+                """.trimIndent(),
+            ),
+        )
+        assertEquals(listOf("S2", null), result.speakers.map { it.key })
+    }
 }

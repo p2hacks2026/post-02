@@ -6,6 +6,7 @@ import { BYTES_PER_SECOND, createWarningState, detectConversationWarnings, noteQ
 import { ARCHIVE_AFTER_LINES, ConversationState, EARLY_SYSTEM_PROMPT, JsonArrayStreamParser, RECENT_LINES, Relay, SUMMARY_LIMITS, buildRealtimePrompt, speakerRole } from './relay.mjs';
 import { createBackend, getBackendMode } from './server.mjs';
 import { openSpeechmatics } from './speechmatics.mjs';
+import { evaluateDiarization, parseTruth, parseWav } from './tools/benchmark-diarization.mjs';
 
 test('retries a failed Gemini send and drains the queued utterance before stopping', async t => {
     let calls = 0;
@@ -715,7 +716,7 @@ test('streams partial and final Japanese transcripts to Android before recording
         audio_format: { type: 'raw', encoding: 'pcm_s16le', sample_rate: 16000 },
         transcription_config: {
             language: 'ja', diarization: 'speaker', enable_partials: true, max_delay: 2,
-            speaker_diarization_config: { speaker_sensitivity: 0.8 },
+            speaker_diarization_config: { speaker_sensitivity: 0.8, prefer_current_speaker: true },
         },
     });
     await request('PUT', `${path}/audio/0`, Buffer.alloc(BYTES_PER_SECOND));
@@ -819,7 +820,8 @@ test('enrolls a single voice and marks only its matched transcript and stats as 
     const enrollPath = `/sessions/${enrollment.id}`;
     upstream.start();
     assert.equal(upstream.config.model, 'enhanced');
-    assert.deepEqual(upstream.config.speaker_diarization_config, { get_speakers: true });
+    assert.equal(upstream.config.max_delay, 4);
+    assert.deepEqual(upstream.config.speaker_diarization_config, { get_speakers: true, speaker_sensitivity: 0.3 });
     for (let i = 0; i < 5; i++) assert.equal((await request('PUT', `${enrollPath}/audio/${i}`, chunk)).code, 200);
     assert.equal((await request('POST', `${enrollPath}/finish`)).data.status, 'processing');
     upstream.emit({ message: 'EndOfTranscript' });
@@ -834,9 +836,12 @@ test('enrolls a single voice and marks only its matched transcript and stats as 
     const path = `/sessions/${conversation.data.id}`;
     upstream.start();
     assert.equal(upstream.config.model, 'enhanced');
-    assert.deepEqual(upstream.config.speaker_diarization_config.speakers, [
-        { label: 'Self', speaker_identifiers: ['test-profile'] },
-    ]);
+    assert.equal(upstream.config.max_delay, 2);
+    assert.deepEqual(upstream.config.speaker_diarization_config, {
+        speakers: [{ label: 'Self', speaker_identifiers: ['test-profile'] }],
+        speaker_sensitivity: 0.7,
+        prefer_current_speaker: true,
+    });
     await request('PUT', `${path}/audio/0`, chunk);
     const word = (speaker, content, start_time, end_time) => ({
         type: 'word', start_time, end_time, alternatives: [{ speaker, content }],
@@ -983,7 +988,7 @@ test('judges terms and answer candidates on a partial sentence, then lets the fi
     assert.equal(calls[0].options.partial, true);
     assert.deepEqual(answers, ['RAG']);
     relay.onPartial('S1', 'RAG ってどういうものか知ってますか');   // 間隔が短いので送らない
-    relay.onPartial('本人', 'RAG ってどういうものか知っていますか？だけど');   // 本人の行は対象外
+    relay.onPartial('UU', 'RAG ってどういうものか知っていますか？だけど');   // 話者不明の行は対象外
     await pause(20);
     assert.equal(calls.length, 1);
 
@@ -1503,4 +1508,522 @@ test('updates the same answer candidate card across consecutive utterances about
     const [card] = cards.values();
     assert.equal(card.target, '京都のおすすめスポット');
     assert.equal(card.message, '清水寺、金閣寺、伏見稲荷大社。');
+});
+
+test('applies Speechmatics diarization option overrides and env sensitivity', () => {
+    let sentConfig;
+    class MockSocket extends EventTarget {
+        readyState = WebSocket.OPEN;
+        bufferedAmount = 0;
+        send(data) {
+            if (typeof data === 'string') {
+                const message = JSON.parse(data);
+                if (message.message === 'StartRecognition') sentConfig = message.transcription_config;
+            }
+        }
+        close() {}
+    }
+
+    const previousEnv = process.env.SPEECHMATICS_SPEAKER_SENSITIVITY;
+    process.env.SPEECHMATICS_SPEAKER_SENSITIVITY = '0.65';
+    try {
+        let socket;
+        const stream = openSpeechmatics('test-key', { partial() {}, final() {}, complete() {}, error() {} }, class extends MockSocket {
+            constructor() {
+                super();
+                socket = this;
+            }
+        }, { identifiers: ['id-1'] });
+        socket.dispatchEvent(new Event('open'));
+        assert.equal(sentConfig.speaker_diarization_config.speaker_sensitivity, 0.65);
+        assert.equal(sentConfig.max_delay, 2);
+        stream.close();
+
+        const stream2 = openSpeechmatics('test-key', { partial() {}, final() {}, complete() {}, error() {} }, class extends MockSocket {
+            constructor() {
+                super();
+                socket = this;
+            }
+        }, {
+            identifiers: ['id-1', 'id-2'],
+            speakerSensitivity: 0.55,
+            maxDelay: 3,
+            preferCurrentSpeaker: true,
+            maxSpeakers: 3,
+        });
+        socket.dispatchEvent(new Event('open'));
+        assert.deepEqual(sentConfig, {
+            language: 'ja',
+            diarization: 'speaker',
+            enable_partials: true,
+            max_delay: 3,
+            model: 'enhanced',
+            speaker_diarization_config: {
+                speakers: [{ label: 'Self', speaker_identifiers: ['id-1', 'id-2'] }],
+                speaker_sensitivity: 0.55,
+                prefer_current_speaker: true,
+                max_speakers: 3,
+            },
+        });
+        stream2.close();
+    } finally {
+        if (previousEnv === undefined) delete process.env.SPEECHMATICS_SPEAKER_SENSITIVITY;
+        else process.env.SPEECHMATICS_SPEAKER_SENSITIVITY = previousEnv;
+    }
+});
+
+test('benchmark-diarization parses WAV, truth intervals, and evaluates self and other speaker accuracy', () => {
+    const pcm = Buffer.alloc(1600, 1);
+    const wavBytes = wav(pcm);
+    assert.deepEqual(parseWav(wavBytes), pcm);
+    assert.throws(() => parseWav(Buffer.from('not-a-wav')), /RIFF\/WAVE|WAV ファイルが不正/);
+
+    const truth = parseTruth(`
+        # コメント
+        0.0-4.0 Self
+        4.0-8.0 A
+        8.0-12.0 B
+    `);
+    assert.equal(truth.length, 3);
+    assert.deepEqual(parseTruth(JSON.stringify([{ start: 1, end: 2, speaker: 'Self' }])), [{ start: 1, end: 2, speaker: 'Self' }]);
+
+    const metrics = evaluateDiarization([
+        { speaker: 'Self', start: 0.0, end: 3.0 },
+        { speaker: 'S1', start: 3.0, end: 4.0 },
+        { speaker: 'S1', start: 4.0, end: 7.0 },
+        { speaker: 'Self', start: 7.0, end: 8.0 },
+        { speaker: 'S2', start: 8.0, end: 12.0 },
+    ], truth);
+    assert.equal(metrics.evaluated, true);
+    assert.equal(metrics.selfRecall, 0.75);
+    assert.equal(metrics.selfPrecision, 0.75);
+    assert.equal(metrics.falseNegativeSeconds, 1);
+    assert.equal(metrics.falsePositiveSeconds, 1);
+    assert.equal(metrics.otherSeparationAccuracy, 7 / 8);
+    assert.equal(metrics.speakerSwitches, 3);
+});
+
+test('allows manually switching the self speaker mid-conversation while preserving auto identification', async t => {
+    let upstream;
+    class MockSocket extends EventTarget {
+        readyState = WebSocket.OPEN;
+        bufferedAmount = 0;
+        constructor() {
+            super();
+            upstream = this;
+        }
+        send() {}
+        emit(message) { this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(message) })); }
+        start() {
+            this.dispatchEvent(new Event('open'));
+            this.emit({ message: 'RecognitionStarted' });
+        }
+        close() {}
+    }
+
+    const relayLines = [];
+    let relayInstance;
+    const request = await startServer(t, {
+        relayEnabled: true,
+        geminiApiKey: 'test-key',
+        relayFactory: options => {
+            const relay = new Relay({
+                ...options,
+                apiKey: 'test-key',
+                liveChannel: {
+                    async connect() {},
+                    async ask(text) {
+                        relayLines.push(text);
+                        return [];
+                    },
+                    close() {},
+                },
+                summaryChannel: { async summarize() { return emptySummary(); } },
+            });
+            relayInstance = relay;
+            return relay;
+        },
+        streamAudio: (callbacks, options) => openSpeechmatics('test-key', callbacks, MockSocket, options),
+    });
+
+    const created = await request(
+        'POST',
+        '/sessions?mode=microphone',
+        JSON.stringify({ voiceProfile: ['auto-id'] }),
+        'application/json',
+    );
+    assert.equal(created.code, 201);
+    const path = `/sessions/${created.data.id}`;
+    upstream.start();
+    const chunk = Buffer.alloc(BYTES_PER_SECOND);
+    await request('PUT', `${path}/audio/0`, chunk);
+
+    const word = (speaker, content, start_time, end_time) => ({
+        type: 'word', start_time, end_time, alternatives: [{ speaker, content }],
+    });
+    const eos = () => ({ type: 'punctuation', is_eos: true, alternatives: [{ content: '。' }] });
+
+    // 自動認識で Self と S2 が検出される
+    upstream.emit({
+        message: 'AddTranscript',
+        metadata: { end_time: 1.0 },
+        results: [
+            word('Self', 'はじめまして', 0, 0.4), eos(),
+            word('S2', 'よろしくおねがいします', 0.5, 1.0), eos(),
+        ],
+    });
+    await waitUntil(() => relayLines.length >= 1);
+
+    const initial = (await request('GET', path)).data;
+    assert.deepEqual(initial.segments.map(s => s.speaker), [0, 1]);
+    assert.equal(initial.speakers.find(s => s.speaker === 0)?.key, 'Self');
+    assert.equal(initial.speakers.find(s => s.speaker === 1)?.key, 'S2');
+
+    // speaker_id 警告で一旦本人未特定になった後でも、手動選択で復帰し、S2 を自分として再計算する
+    upstream.emit({ message: 'Warning', type: 'speaker_id', reason: 'no match' });
+    assert.equal(relayInstance.config.selfIdentified, false);
+
+    // 不正なラベルは 400
+    assert.equal((await request('PUT', `${path}/self-speaker`, JSON.stringify({ speakerKey: 'UU' }), 'application/json')).code, 400);
+    assert.equal((await request('PUT', `${path}/self-speaker`, JSON.stringify({ speakerKey: 'S9' }), 'application/json')).code, 400);
+
+    const switched = await request('PUT', `${path}/self-speaker`, JSON.stringify({ speakerKey: 'S2' }), 'application/json');
+    assert.equal(switched.code, 200);
+    assert.equal(relayInstance.config.selfIdentified, true);
+    assert.deepEqual(switched.data.segments.map(s => s.speaker), [1, 0]);
+    assert.equal(switched.data.speakers.find(s => s.speaker === 0)?.key, 'S2');
+    assert.equal(switched.data.speakers.find(s => s.speaker === 1)?.key, 'Self');
+    assert.ok(relayInstance.history.some(line => line.startsWith('本人: よろしくおねがいします')));
+    assert.ok(relayInstance.selfLines.some(line => line.includes('よろしくおねがいします')));
+
+    // 以降の partial / final も S2 が本人として扱われる
+    upstream.emit({
+        message: 'AddPartialTranscript',
+        metadata: { transcript: 'そうですね' },
+        results: [word('S2', 'そうですね', 1.1, 1.4)],
+    });
+    const partialState = (await request('GET', path)).data;
+    assert.equal(partialState.partialIsSelf, true);
+    assert.equal(partialState.partialSpeaker, 0);
+
+    upstream.emit({
+        message: 'AddTranscript',
+        metadata: { end_time: 1.5 },
+        results: [word('S2', 'そうですね', 1.1, 1.4), eos()],
+    });
+    await waitUntil(() => relayLines.some(text => text.includes('本人: そうですね')));
+
+    // 録音終了後は 409
+    await request('POST', `${path}/finish`);
+    assert.equal((await request('PUT', `${path}/self-speaker`, JSON.stringify({ speakerKey: 'Self' }), 'application/json')).code, 409);
+});
+
+test('passes subcategory and target to onHead for 警告 and 失言 before message arrives', () => {
+    const parser = new JsonArrayStreamParser();
+    const json = JSON.stringify([
+        { line: 1, category: '警告', subcategory: 'デリカシー不足', heard: '', target: 'メイク濃くない？', message: '外見への指摘は控えめに。', topic: '' },
+        { line: 2, category: '失言', subcategory: '暴言', heard: '', target: 'バカじゃないの', message: '相手を傷つける言い方です。', topic: '' },
+    ]);
+    const events = [];
+    for (let i = 0; i < json.length; i += 4) {
+        for (const item of parser.feed(json.slice(i, i + 4), head => events.push(['head', head]))) {
+            events.push(['item', `${item.category}:${item.subcategory}:${item.target}`]);
+        }
+    }
+    assert.deepEqual(events, [
+        ['head', { index: 0, line: 1, category: '警告', subcategory: 'デリカシー不足', heard: '', target: 'メイク濃くない？' }],
+        ['item', '警告:デリカシー不足:メイク濃くない？'],
+        ['head', { index: 1, line: 2, category: '失言', subcategory: '暴言', heard: '', target: 'バカじゃないの' }],
+        ['item', '失言:暴言:バカじゃないの'],
+    ]);
+});
+
+test('shows pending cards for 警告, 失言, and legacy 敬語, while skipping duplicates, 引き直し, and partial warnings', async t => {
+    t.mock.method(console, 'log', () => {});
+    const cards = [];
+    let callCount = 0;
+    let partialDone = false;
+    const liveChannel = {
+        async connect() {},
+        close() {},
+        async ask(text, recent, summary, onItem, options = {}) {
+            if (options.partial) {
+                options.onHead?.({ index: 0, line: 1, category: '警告', subcategory: 'デリカシー不足', target: '太った？' });
+                onItem({ index: 0, line: 1, category: '警告', subcategory: 'デリカシー不足', target: '太った？', message: '体型への指摘は控えめに。' });
+                partialDone = true;
+                return [];
+            }
+            callCount++;
+            if (callCount === 1) {
+                const items = [
+                    { line: 1, category: '警告', subcategory: 'デリカシー不足', target: 'メイク濃くない？', message: '外見への指摘は避けた方が無難です。' },
+                    { line: 1, category: '失言', subcategory: '暴言', target: '消えろ', message: '攻撃的な表現は控えましょう。' },
+                    { line: 1, category: '敬語', target: '参られた', message: '「いらっしゃった」が適切です。' },
+                    { line: 1, category: '引き直し', target: 't1', message: '古い話題を参照。' },
+                ];
+                for (const [index, item] of items.entries()) {
+                    options.onHead?.({ index, line: item.line, category: item.category, subcategory: item.subcategory, target: item.target });
+                    await pause(5);
+                    onItem({ ...item, index });
+                }
+                return items;
+            }
+            // 既出ターゲットの再指摘は先出しもしない
+            options.onHead?.({ index: 0, line: 1, category: '警告', subcategory: 'デリカシー不足', target: 'メイク濃くない？' });
+            onItem({ index: 0, line: 1, category: '警告', subcategory: 'デリカシー不足', target: 'メイク濃くない？', message: '重複。' });
+            return [];
+        },
+    };
+    const relay = new Relay({
+        apiKey: 'test-key',
+        selfIdentified: true,
+        liveChannel,
+        onCard: card => cards.push(card),
+        onAnswer() {},
+    });
+    await relay.start();
+    relay.onPartial('S1', '太った？って聞いてきた');
+    await waitUntil(() => partialDone);
+    relay.onLine('本人', '今日なんかメイク濃くない？消えろ、参られた');
+    await waitUntil(() => cards.filter(c => !c.pending).length === 3);
+    relay.onLine('本人', 'メイク濃くない？って言ったけど');
+    await waitUntil(() => callCount === 2);
+    await pause(20);
+    await relay.stop();
+
+    assert.deepEqual(cards, [
+        { id: 'c1', category: '警告', subcategory: 'デリカシー不足', target: 'メイク濃くない？', message: '', pending: true },
+        { id: 'c1', category: '警告', subcategory: 'デリカシー不足', target: 'メイク濃くない？', message: '外見への指摘は避けた方が無難です。', pending: false },
+        { id: 'c2', category: '失言', subcategory: '暴言', target: '消えろ', message: '', pending: true },
+        { id: 'c2', category: '失言', subcategory: '暴言', target: '消えろ', message: '攻撃的な表現は控えましょう。', pending: false },
+        { id: 'c3', category: '警告', subcategory: '敬語', target: '参られた', message: '', pending: true },
+        { id: 'c3', category: '警告', subcategory: '敬語', target: '参られた', message: '「いらっしゃった」が適切です。', pending: false },
+    ]);
+});
+
+test('judges confirmed lines in parallel without queue blocking while preserving history order', async t => {
+    t.mock.method(console, 'log', () => {});
+    const cards = [];
+    const calls = [];
+    let releaseFirst;
+    const firstBlocked = new Promise(resolve => { releaseFirst = resolve; });
+    const liveChannel = {
+        async connect() {},
+        close() {},
+        async ask(text, recentLines, summary, onItem, options = {}) {
+            calls.push({ text, recentLines: [...recentLines] });
+            if (text.includes('カフェ')) {
+                await firstBlocked;
+                return [];
+            }
+            options.onHead?.({ index: 0, line: 1, category: '警告', subcategory: 'デリカシー不足', target: 'メイク濃くない？' });
+            await pause(5);
+            onItem({ index: 0, line: 1, category: '警告', subcategory: 'デリカシー不足', target: 'メイク濃くない？', message: '外見への否定的な指摘は控えめに。' });
+            return [];
+        },
+    };
+    const relay = new Relay({
+        apiKey: 'test-key',
+        selfIdentified: true,
+        liveChannel,
+        onCard: card => cards.push(card),
+        onAnswer() {},
+    });
+    await relay.start();
+    relay.onLine('S1', 'このカフェ雰囲気いいね');
+    await waitUntil(() => calls.length === 1);
+    relay.onLine('本人', '今日なんかメイク濃くない？');
+    // 先行する S1 の判定完了を待たずに本人の警告カードが出る
+    await waitUntil(() => cards.some(c => !c.pending && c.target === 'メイク濃くない？'));
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[1].recentLines, ['S1: このカフェ雰囲気いいね']);
+    releaseFirst();
+    await relay.stop();
+    assert.deepEqual(relay.history, [
+        'S1: このカフェ雰囲気いいね',
+        '本人: 今日なんかメイク濃くない？',
+    ]);
+});
+
+test('keeps other parallel batches completing when one batch fails permanently', async t => {
+    t.mock.method(console, 'log', () => {});
+    const errorLogs = [];
+    t.mock.method(console, 'error', (...args) => errorLogs.push(args.join(' ')));
+    let releaseSecond;
+    const secondBlocked = new Promise(resolve => { releaseSecond = resolve; });
+    const calls = [];
+    const liveChannel = {
+        async connect() {},
+        close() {},
+        async ask(text) {
+            calls.push(text);
+            if (text.includes('失敗する発話')) {
+                throw Object.assign(new Error('invalid model'), { status: 403 });
+            }
+            await secondBlocked;
+            return [];
+        },
+    };
+    const relay = new Relay({ apiKey: 'test-key', selfIdentified: true, liveChannel });
+    await relay.start();
+    relay.onLine('S1', '成功する発話');
+    await waitUntil(() => calls.length === 1);
+    relay.onLine('本人', '失敗する発話');
+    await waitUntil(() => errorLogs.some(msg => msg.includes('Gemini送信保留')));
+    releaseSecond();
+    await waitUntil(() => relay.history.includes('S1: 成功する発話'));
+    await assert.rejects(relay.stop(), /1件の発話が未送信です/);
+    assert.deepEqual(relay.history, ['S1: 成功する発話']);
+    assert.equal(relay.pending.length, 1);
+    assert.equal(relay.pending[0].text, '失敗する発話');
+});
+
+test('judges デリカシー不足 on partial user speech and deduplicates across partials and final line', async t => {
+    t.mock.method(console, 'log', () => {});
+    const cards = [];
+    const calls = [];
+    let partialCount = 0;
+    const liveChannel = {
+        async connect() {},
+        close() {},
+        async ask(text, recent, summary, onItem, options = {}) {
+            calls.push({ text, partial: Boolean(options.partial) });
+            if (options.partial) {
+                partialCount++;
+                const excerpt = partialCount === 1 ? 'メイク濃' : 'メイク濃くない？';
+                options.onHead?.({ index: 0, line: 1, category: '警告', subcategory: 'デリカシー不足', target: excerpt });
+                await pause(5);
+                onItem({ index: 0, line: 1, category: '警告', subcategory: 'デリカシー不足', target: excerpt, message: '外見への否定的な指摘は避けた方が無難です。' });
+                return [];
+            }
+            options.onHead?.({ index: 0, line: 1, category: '警告', subcategory: 'デリカシー不足', target: 'メイク濃くない？' });
+            await pause(5);
+            onItem({ index: 0, line: 1, category: '警告', subcategory: 'デリカシー不足', target: 'メイク濃くない？', message: '外見への指摘は控えめに。' });
+            return [];
+        },
+    };
+    const relay = new Relay({
+        apiKey: 'test-key',
+        selfIdentified: true,
+        liveChannel,
+        onCard: card => cards.push(card),
+        onAnswer() {},
+    });
+    await relay.start();
+    relay.onPartial('本人', '今日なんかメイク濃');
+    await waitUntil(() => cards.some(c => !c.pending));
+    // 同じ発言で既にデリカシー不足が出た後は、2回目の途中判定を走らせない
+    await pause(420);
+    relay.onPartial('本人', '今日なんかメイク濃くない？');
+    await pause(20);
+    relay.onLine('本人', '今日なんかメイク濃くない？');
+    await waitUntil(() => calls.some(c => !c.partial));
+    await pause(20);
+    await relay.stop();
+
+    assert.equal(calls.filter(c => c.partial).length, 1);
+    assert.deepEqual(cards, [
+        { id: 'c1', category: '警告', subcategory: 'デリカシー不足', target: 'メイク濃', message: '', pending: true },
+        { id: 'c1', category: '警告', subcategory: 'デリカシー不足', target: 'メイク濃', message: '外見への否定的な指摘は避けた方が無難です。', pending: false },
+    ]);
+});
+
+test('ignores 失言 and non-delicacy 警告 during partial user speech', async t => {
+    t.mock.method(console, 'log', () => {});
+    const cards = [];
+    let partialDone = false;
+    const liveChannel = {
+        async connect() {},
+        close() {},
+        async ask(text, recent, summary, onItem, options = {}) {
+            if (options.partial) {
+                const items = [
+                    { index: 0, line: 1, category: '失言', subcategory: '暴言', target: '消えろ', message: '暴言です。' },
+                    { index: 1, line: 1, category: '警告', subcategory: '敬語', target: '参られた', message: '敬語です。' },
+                    { index: 2, line: 1, category: '警告', subcategory: '自慢', target: '年収', message: '自慢です。' },
+                ];
+                for (const item of items) {
+                    options.onHead?.(item);
+                    onItem(item);
+                }
+                partialDone = true;
+            }
+            return [];
+        },
+    };
+    const relay = new Relay({ apiKey: 'test-key', selfIdentified: true, liveChannel, onCard: card => cards.push(card), onAnswer() {} });
+    await relay.start();
+    relay.onPartial('本人', '消えろ参られた年収高い');
+    await waitUntil(() => partialDone);
+    await pause(20);
+    await relay.stop();
+    assert.deepEqual(cards, []);
+});
+
+test('does not supersede an in-flight partial delicacy judgment when another speaker finishes a line', async t => {
+    t.mock.method(console, 'log', () => {});
+    const cards = [];
+    let releasePartial;
+    const gate = new Promise(resolve => { releasePartial = resolve; });
+    let partialStarted = false;
+    const liveChannel = {
+        async connect() {},
+        close() {},
+        async ask(text, recent, summary, onItem, options = {}) {
+            if (options.partial) {
+                partialStarted = true;
+                await gate;
+                options.onHead?.({ index: 0, line: 1, category: '警告', subcategory: 'デリカシー不足', target: '太った？' });
+                await pause(5);
+                onItem({ index: 0, line: 1, category: '警告', subcategory: 'デリカシー不足', target: '太った？', message: '体型への指摘は控えめに。' });
+            }
+            return [];
+        },
+    };
+    const relay = new Relay({ apiKey: 'test-key', selfIdentified: true, liveChannel, onCard: card => cards.push(card), onAnswer() {} });
+    await relay.start();
+    relay.onPartial('本人', 'あれ前よりちょっと太った');
+    await waitUntil(() => partialStarted);
+    // 相手の発言が確定しても、本人の先行判定は潰されない
+    relay.onLine('S1', 'メニューどれにしようかな');
+    releasePartial();
+    await waitUntil(() => cards.some(c => !c.pending));
+    await relay.stop();
+    assert.deepEqual(cards, [
+        { id: 'c1', category: '警告', subcategory: 'デリカシー不足', target: '太った？', message: '', pending: true },
+        { id: 'c1', category: '警告', subcategory: 'デリカシー不足', target: '太った？', message: '体型への指摘は控えめに。', pending: false },
+    ]);
+});
+
+test('allows final line to emit デリカシー不足 when an incomplete partial pending card was removed', async t => {
+    t.mock.method(console, 'log', () => {});
+    const cards = [];
+    const liveChannel = {
+        async connect() {},
+        close() {},
+        async ask(text, recent, summary, onItem, options = {}) {
+            if (options.partial) {
+                // target だけ出して message を出さずに終わる（保留中カードが取り消される）
+                options.onHead?.({ index: 0, line: 1, category: '警告', subcategory: 'デリカシー不足', target: '太った' });
+                return [];
+            }
+            options.onHead?.({ index: 0, line: 1, category: '警告', subcategory: 'デリカシー不足', target: '太った？' });
+            await pause(5);
+            onItem({ index: 0, line: 1, category: '警告', subcategory: 'デリカシー不足', target: '太った？', message: '体型への指摘は控えめに。' });
+            return [];
+        },
+    };
+    const relay = new Relay({ apiKey: 'test-key', selfIdentified: true, liveChannel, onCard: card => cards.push(card), onAnswer() {} });
+    await relay.start();
+    relay.onPartial('本人', 'あれ前よりちょっと太った');
+    await waitUntil(() => cards.some(c => c.removed));
+    relay.onLine('本人', 'あれ、前よりちょっと太った？');
+    await waitUntil(() => cards.some(c => !c.pending && !c.removed));
+    await relay.stop();
+    assert.deepEqual(cards, [
+        { id: 'c1', category: '警告', subcategory: 'デリカシー不足', target: '太った', message: '', pending: true },
+        { id: 'c1', removed: true },
+        { id: 'c2', category: '警告', subcategory: 'デリカシー不足', target: '太った？', message: '', pending: true },
+        { id: 'c2', category: '警告', subcategory: 'デリカシー不足', target: '太った？', message: '体型への指摘は控えめに。', pending: false },
+    ]);
 });

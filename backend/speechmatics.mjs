@@ -3,6 +3,19 @@ import { BYTES_PER_SECOND, SAMPLE_RATE } from './analysis.mjs';
 const REALTIME_URL = 'wss://global.rt.speechmatics.com/v2/';
 const MAX_QUEUED_BYTES = 12 * BYTES_PER_SECOND;
 export const SELF_LABEL = 'Self';
+export const DEFAULT_MAX_DELAY = 2;
+export const DEFAULT_ENROLL_MAX_DELAY = 4;
+export const DEFAULT_ENROLL_SENSITIVITY = 0.3;
+export const DEFAULT_IDENTIFIED_SENSITIVITY = 0.7;
+export const DEFAULT_UNIDENTIFIED_SENSITIVITY = 0.8;
+export const DEFAULT_PREFER_CURRENT_SPEAKER = true;
+
+function resolveEnvSensitivity(fallback) {
+    const raw = process.env.SPEECHMATICS_SPEAKER_SENSITIVITY;
+    if (raw === undefined || raw === '') return fallback;
+    const value = Number(raw);
+    return Number.isFinite(value) && value >= 0 && value <= 1 ? value : fallback;
+}
 
 function appendText(text, content) {
     const space = /[a-z0-9]$/i.test(text) && /^[a-z0-9]/i.test(content) ? ' ' : '';
@@ -61,7 +74,12 @@ function speakerSegments(transcript, sentence, relay) {
     return { segments, relayLines };
 }
 
-export function openSpeechmatics(apiKey, callbacks, Socket = WebSocket, { enroll, identifiers } = {}) {
+export function openSpeechmatics(
+    apiKey,
+    callbacks,
+    Socket = WebSocket,
+    { enroll, identifiers, speakerSensitivity, maxDelay, preferCurrentSpeaker, maxSpeakers } = {},
+) {
     const socket = new Socket(REALTIME_URL, { headers: { Authorization: `Bearer ${apiKey}` } });
     const pending = [];
     const sentence = {};
@@ -109,20 +127,38 @@ export function openSpeechmatics(apiKey, callbacks, Socket = WebSocket, { enroll
 
     socket.addEventListener('open', () => {
         if (closed) return;
-        const config = { language: 'ja', diarization: 'speaker', enable_partials: !enroll, max_delay: 2 };
-        if (enroll) config.speaker_diarization_config = { get_speakers: true };
-        if (identifiers) {
+        const resolvedMaxDelay = Number.isFinite(maxDelay)
+            ? maxDelay
+            : (enroll ? DEFAULT_ENROLL_MAX_DELAY : DEFAULT_MAX_DELAY);
+        const config = { language: 'ja', diarization: 'speaker', enable_partials: !enroll, max_delay: resolvedMaxDelay };
+        if (enroll) {
+            const sensitivity = Number.isFinite(speakerSensitivity) ? speakerSensitivity : DEFAULT_ENROLL_SENSITIVITY;
+            config.speaker_diarization_config = { get_speakers: true, speaker_sensitivity: sensitivity };
+            config.model = 'enhanced';
+        } else if (identifiers) {
+            const sensitivity = Number.isFinite(speakerSensitivity)
+                ? speakerSensitivity
+                : resolveEnvSensitivity(DEFAULT_IDENTIFIED_SENSITIVITY);
             config.speaker_diarization_config = {
                 speakers: [{ label: SELF_LABEL, speaker_identifiers: identifiers }],
+                speaker_sensitivity: sensitivity,
             };
+            config.model = 'enhanced';
+        } else {
+            const sensitivity = Number.isFinite(speakerSensitivity)
+                ? speakerSensitivity
+                : DEFAULT_UNIDENTIFIED_SENSITIVITY;
+            config.speaker_diarization_config = { speaker_sensitivity: sensitivity };
         }
-    if (!enroll && !identifiers) {
-        config.speaker_diarization_config = {
-            ...config.speaker_diarization_config,
-            speaker_sensitivity: 0.8, //話者分離の感度。0.0-1.0で設定。大きいほど話者分離しやすい
-        };
-    }
-        if (enroll || identifiers) config.model = 'enhanced';
+        if (!enroll) {
+            config.speaker_diarization_config.prefer_current_speaker =
+                preferCurrentSpeaker === true || preferCurrentSpeaker === false
+                    ? preferCurrentSpeaker
+                    : DEFAULT_PREFER_CURRENT_SPEAKER;
+            if (Number.isInteger(maxSpeakers) && maxSpeakers >= 2) {
+                config.speaker_diarization_config.max_speakers = maxSpeakers;
+            }
+        }
         socket.send(JSON.stringify({
             message: 'StartRecognition',
             audio_format: { type: 'raw', encoding: 'pcm_s16le', sample_rate: SAMPLE_RATE },
@@ -168,6 +204,9 @@ export function openSpeechmatics(apiKey, callbacks, Socket = WebSocket, { enroll
                 }
                 case 'SpeakersResult':
                     if (!enroll || !finishing) break;
+                    if (result.speakers?.length !== 1) {
+                        console.warn(`[Speechmatics] 登録音声の話者数が1ではありません (${result.speakers?.length ?? 0}人)`);
+                    }
                     enrolledIdentifiers = result.speakers?.length === 1
                         ? result.speakers[0].speaker_identifiers : [];
                     if (!Array.isArray(enrolledIdentifiers) || !enrolledIdentifiers.length) {
@@ -183,6 +222,7 @@ export function openSpeechmatics(apiKey, callbacks, Socket = WebSocket, { enroll
                     break;
                 case 'Warning':
                     if (identifiers && result.type === 'speaker_id') {
+                        console.warn(`[Speechmatics] speaker_id warning: ${result.reason ?? result.code ?? 'unknown'}`);
                         // 照合できないと本人にも S1 などのラベルが付くため、本人を特定できない扱いに切り替えさせる
                         callbacks.selfUnidentified?.();
                         callbacks.warning?.('登録した声を照合できませんでした。自分の声を再登録してください。');

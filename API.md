@@ -132,7 +132,32 @@ data: {"id":"c3","category":"用語解説","target":"カイ二乗検定","messag
 - **200**: セッション状態（`status` は `processing` になる）
 - **404**: セッションが見つからない
 
-### 5. `PUT /sessions/{id}/audio/{sequence}`
+### 5. `PUT /sessions/{id}/self-speaker`
+
+会話録音中（`mode=microphone` かつ `status=recording`）に、手動で「自分」として扱う話者を切り替える。事前登録（`voiceProfile`）による自動話者識別（`Self`）は従来どおりセッション開始時から有効であり、自動認識が別の話者ラベル（例: `S2`）にずれたときの補正として使う。
+
+**リクエストボディ（`application/json`）**
+
+```json
+{ "speakerKey": "S2" }
+```
+
+- `speakerKey`: `speakers[].key` の値（`S1`, `S2`, `Self` など）。`"UU"` は指定不可。`null` を指定すると本人未特定状態に戻す。
+- 複数指定用の `speakerKeys: string[]` も受け付ける。
+
+**レスポンス 200**
+
+再計算後の最新セッション状態を返す（`speakers`・`segments`・`partialIsSelf` が即時反映され、SSE の `event: state` も配信される。以降の Gemini 判定や統計警告も新しい話者を本人として扱う）。
+
+**エラー**
+
+| ステータス | 条件 |
+| --- | --- |
+| 400 | JSON が不正 / `speakerKey` が `"UU"` またはセッション内に未出現 |
+| 404 | セッションが見つからない |
+| 409 | `enroll` セッションまたは `recording` 以外の状態 |
+
+### 6. `PUT /sessions/{id}/audio/{sequence}`
 
 PCM 音声チャンクを 1 個送る。`sequence` は 0 から始まる連番。
 
@@ -175,7 +200,7 @@ PCM 音声チャンクを 1 個送る。`sequence` は 0 から始まる連番�
     }
   ],
   "speakers": [
-    { "speaker": 0, "seconds": 10.5, "turns": 2, "share": 0.84 }
+    { "speaker": 0, "key": "Self", "seconds": 10.5, "turns": 2, "share": 0.84 }
   ],
   "segments": [
     { "speaker": 1, "start": 0.0, "text": "こんにちは" }
@@ -199,13 +224,14 @@ PCM 音声チャンクを 1 個送る。`sequence` は 0 から始まる連番�
 | `feedback` | string[] | Gemini による会話フィードバックの履歴（`「category：target:」` の後に改行して `message` を続けた文字列。target がない場合は `「category：message」`）。検出された順に保持し、重複は排除される |
 | `feedbackItems` | object[] | `feedback` と同じ内容を構造化したもの。指摘がない場合は空配列 |
 | `feedbackItems[].id` | string | カードの id（`c1`, `c2`, …）。保留中のカードは、本文が埋まると同じ `id` で更新される。旧サーバーの応答では省略される |
-| `feedbackItems[].pending` | boolean | 本文の生成待ちか。`pending=1` を付けた応答と SSE にだけ含まれ、保留中のカードは `message` が空文字。用語解説は `target` が先に分かる。通知・ウォッチ・グラスには出さない |
+| `feedbackItems[].pending` | boolean | 本文の生成待ちか。`pending=1` を付けた応答と SSE にだけ含まれ、保留中のカードは `message` が空文字。全カテゴリ（用語解説・回答候補・失言・警告）で `target`（と `subcategory`）が先に分かる。通知・ウォッチ・グラスには出さない |
 | `feedbackItems[].category` | string | 判定項目名。`用語解説`（相手の発言中の語・話題の解説） / `回答候補`（相手からの質問への答えの候補） / `失言`（本人の発言。倫理的・法的に問題がありやめるべきもの） / `警告`（本人の発言や会話の進め方へのアドバイス）のいずれか。旧サーバーが返した `敬語` は、`警告` のサブジャンル `敬語` に相当する |
 | `feedbackItems[].subcategory` | string \| undefined | `失言` と `警告` の種類。`失言`: `暴言` / `差別・偏見` / `違法行為の推奨` / `強い下ネタ` / `その他`。`警告`: `敬語` / `自慢` / `愚痴` / `軽い下ネタ` / `デリカシー不足` / `興味がなさそうな話題`（AI 判定）、`質問なし` / `沈黙` / `一人語り`（サーバーの統計で判定）、`発話の偏り`（`warning` と対応）。用語解説・回答候補では省略。未知の値は親カテゴリとして扱う |
 | `feedbackItems[].target` | string | 指摘の対象。用語解説は語や話題、回答候補は質問の対象や候補（複数候補は1枚のカードにまとめる）、失言は該当発言の抜粋、警告は抜粋または話題を表す語（質問なし・沈黙・一人語りは省略）。旧サーバーの応答では省略される |
 | `feedbackItems[].message` | string | 指摘の説明（判定項目名と target は含まない） |
 | `speakers` | object[] | 話者別の統計（発話時間降順） |
 | `speakers[].speaker` | number | 話者番号。**0 = 本人（Self）**、1〜 = 他者 |
+| `speakers[].key` | string | Speechmatics の生話者ラベル（`"Self"`, `"S1"`, `"S2"` など）。手動で自分を切り替える `PUT /sessions/{id}/self-speaker` に渡す |
 | `speakers[].seconds` | number | 発話秒数 |
 | `speakers[].turns` | number | 発話ターン数 |
 | `speakers[].share` | number | 発話占有率（0〜1） |
@@ -255,3 +281,4 @@ recording ──(POST /finish)──> processing ──> complete
 - 録音は最大 5 分。声の登録は 5〜30 秒。
 - 音声データは永続保存されない（Speechmatics へストリーム送信されるか、OpenAI 経路でメモリ上に一時保持されるのみ）。
 - `aiAnswer`（判定 AI）はサーバが `AI_API_KEY`（Gemini）を保持している場合のみ有効。`LLM_PROVIDER=openai` のときは `OPENAI_API_KEY` で OpenAI（Fast mode）を使う。プロンプトの判定基準に該当する発言がある場合のみコメントを返し、該当しなければ空文字を返す。検出したフィードバックはすべて `feedback` 配列と `feedbackItems` 配列に蓄積される（Gemini の出力は Structured Outputs で `category` / `target` / `message` の JSON として受け取る）。本人か相手かは Speechmatics の話者ラベルで決める（`Self` = 本人、`S1` 以降 = 相手、`UU` = 不明）。Gemini は指摘のもとになった発言の番号を返し、サーバはその発言の話者が判定項目の対象（用語解説・回答候補は相手、失言・敬語は本人）と一致する指摘だけを返す。不明の発言は判定しない。声が未登録の場合、または声の照合に失敗した場合は本人を特定できないため、全員の発言を本人・相手の両方として判定する。
+- Speechmatics リアルタイム接続では会話時の既定値として `prefer_current_speaker: true` を指定し、発話途中のラベル反転を抑えている。また、`voiceProfile` には複数クリップ分の `speaker_identifiers` を渡すことができ、会話中に `PUT /sessions/{id}/self-speaker` で本人ラベルを手動で切り替えることもできる。

@@ -23,16 +23,49 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToLong
+import org.json.JSONArray
 import org.json.JSONException
 
 
 internal const val REALTIME_PENDING_CHUNKS = 120
 internal const val BATCH_PENDING_CHUNKS = 30
+internal const val MAX_VOICE_IDENTIFIERS = 20
 private const val MAX_SEND_RETRIES = 2
 private const val RETRY_BACKOFF_MS = 200L
 /** 保留中のカードがこれだけ埋まらなければ消す（サーバーの取り消しが届かなかった場合など）。 */
 internal const val PENDING_TIMEOUT_MS = 10_000L
 private const val EVENTS_RETRY_MS = 1_000L
+
+/** 声プロフィールの JSON 配列文字列から重複・空文字を除いた識別子一覧を取り出す。 */
+internal fun parseVoiceProfile(raw: String?): List<String> {
+    if (raw.isNullOrBlank()) return emptyList()
+    return runCatching {
+        val array = JSONArray(raw)
+        val seen = LinkedHashSet<String>(array.length())
+        for (index in 0 until array.length()) {
+            val id = array.optString(index, "").trim()
+            if (id.isNotEmpty()) seen.add(id)
+        }
+        seen.toList()
+    }.getOrDefault(emptyList())
+}
+
+/** 既存の声プロフィールに新しい録音分の識別子を結合し、上限を超える場合は新しい方を優先して残す。 */
+internal fun mergeVoiceProfiles(
+    existing: String?,
+    added: String?,
+    maxIdentifiers: Int = MAX_VOICE_IDENTIFIERS,
+): String {
+    val merged = LinkedHashSet<String>()
+    merged.addAll(parseVoiceProfile(existing))
+    merged.addAll(parseVoiceProfile(added))
+    val trimmed = if (merged.size > maxIdentifiers && maxIdentifiers > 0) {
+        merged.toList().takeLast(maxIdentifiers)
+    } else {
+        merged.toList()
+    }
+    return JSONArray(trimmed).toString()
+}
 
 internal enum class Phase {
     Idle, Connecting, Recording, Finishing, Complete, Failed;
@@ -46,6 +79,7 @@ internal data class SessionUiState(
     val feedback: List<FeedbackItem> = emptyList(),
     val error: String? = null,
     val voiceRegistered: Boolean = false,
+    val voiceClipCount: Int = 0,
     val enrolling: Boolean = false,
     val recordingStartedAtMillis: Long? = null,
     val history: List<ConversationLog> = emptyList(),
@@ -112,6 +146,7 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
             serverUrl = serverUrls.current,
             serverUrlEditable = SERVER_URL_EDITABLE,
             voiceRegistered = voiceProfiles.contains(serverUrls.current),
+            voiceClipCount = storedVoiceClipCount(serverUrls.current),
             notificationSettings = NotificationSettings.fromStored(settings.all),
         ),
     )
@@ -167,6 +202,11 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
         mutableState.update { it.copy(notificationSettings = next) }
     }
 
+    private fun storedVoiceClipCount(serverUrl: String): Int {
+        if (!voiceProfiles.contains(serverUrl)) return 0
+        return voiceProfiles.getInt("$serverUrl#clips", 1).coerceAtLeast(1)
+    }
+
     /**
      * 接続先を変更する（debug ビルドのみ）。空欄は既定に戻す。成功時は null、失敗時は表示用のメッセージを返す。
      * 声の登録データは接続先ごとに保存しているため、登録状態も切り替える。
@@ -174,7 +214,13 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
     fun updateServerUrl(input: String): String? {
         if (state.value.phase.busy) return "録音中は接続先を変更できません。"
         val next = serverUrls.update(input) ?: return "http:// または https:// で始まる URL を入力してください。"
-        mutableState.update { it.copy(serverUrl = next, voiceRegistered = voiceProfiles.contains(next)) }
+        mutableState.update {
+            it.copy(
+                serverUrl = next,
+                voiceRegistered = voiceProfiles.contains(next),
+                voiceClipCount = storedVoiceClipCount(next),
+            )
+        }
         return null
     }
 
@@ -182,7 +228,7 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
         it.copy(error = "録音するにはマイクへのアクセスを許可してください。")
     }
 
-    fun start(enroll: Boolean) {
+    fun start(enroll: Boolean, appendVoice: Boolean = false) {
         val initial = state.value
         if (initial.phase.busy) return
         val stop = AtomicBoolean(false)
@@ -216,9 +262,16 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
                     mutableState.update { it.withResult(result) }
                 }
                 if (result.status != "complete") error(result.error ?: "最終解析を完了できませんでした。")
+                var nextClipCount = initial.voiceClipCount
                 if (enroll) {
                     val profile = checkNotNull(result.voiceProfile) { "声の登録データを取得できませんでした。" }
-                    voiceProfiles.edit().putString(serverUrl, profile).apply()
+                    val existing = if (appendVoice) voiceProfiles.getString(serverUrl, null) else null
+                    val savedProfile = if (existing != null) mergeVoiceProfiles(existing, profile) else profile
+                    nextClipCount = if (existing != null) storedVoiceClipCount(serverUrl) + 1 else 1
+                    voiceProfiles.edit()
+                        .putString(serverUrl, savedProfile)
+                        .putInt("$serverUrl#clips", nextClipCount)
+                        .apply()
                 }
                 val completed = result
                 mutableState.update {
@@ -228,7 +281,10 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
                         it.history
                     }
                     it.copy(
-                        phase = Phase.Complete, voiceRegistered = enroll || it.voiceRegistered, history = history,
+                        phase = Phase.Complete,
+                        voiceRegistered = enroll || it.voiceRegistered,
+                        voiceClipCount = nextClipCount,
+                        history = history,
                         feedback = it.feedback.filterNot(FeedbackItem::pending),
                     )
                 }
@@ -267,7 +323,7 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
                     realtime = enroll || session.realtime,
                     stopping = stop::get,
                     send = enqueue,
-                    maxSeconds = if (enroll) 20 else MAX_RECORDING_SECONDS,
+                    maxSeconds = if (enroll) 30 else MAX_RECORDING_SECONDS,
                 )
             } finally {
                 pending.close()
@@ -341,6 +397,32 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
         stopping?.set(true)
         mutableState.update {
             if (it.phase == Phase.Connecting || it.phase == Phase.Recording) it.copy(phase = Phase.Finishing) else it
+        }
+    }
+
+    fun selectSelfSpeaker(speakerKey: String) {
+        val current = state.value
+        val sessionId = current.result?.id ?: return
+        if (current.phase != Phase.Recording || current.enrolling) return
+        val serverUrl = current.serverUrl
+        scope.launch {
+            try {
+                val updated = SessionClient(serverUrl).setSelfSpeaker(sessionId, speakerKey)
+                mutableState.update {
+                    if (it.result?.id == sessionId) it.withResult(updated).copy(error = null) else it
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                val message = when (error) {
+                    is HttpStatusException -> error.message
+                    is IOException, is JSONException -> "自分の声の切り替えに失敗しました。"
+                    else -> error.message ?: "自分の声の切り替えに失敗しました。"
+                }
+                mutableState.update {
+                    if (it.result?.id == sessionId) it.copy(error = message) else it
+                }
+            }
         }
     }
 

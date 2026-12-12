@@ -11,7 +11,13 @@ import org.json.JSONObject
 
 internal data class TranscriptSegment(val speaker: Int, val text: String)
 
-internal data class Speaker(val id: Int, val seconds: Double, val turns: Int, val share: Double)
+internal data class Speaker(
+    val id: Int,
+    val seconds: Double,
+    val turns: Int,
+    val share: Double,
+    val key: String? = null,
+)
 internal data class BalanceWarning(val speaker: Int, val share: Double)
 internal data class SessionResult(
     val id: String,
@@ -58,6 +64,13 @@ internal class SessionClient(private val baseUrl: String = DEFAULT_SERVER_URL) {
     suspend fun finish(id: String) = request("POST", "/sessions/$id/finish?$PENDING_QUERY")
 
     suspend fun status(id: String) = request("GET", "/sessions/$id?$PENDING_QUERY")
+
+    suspend fun setSelfSpeaker(id: String, speakerKey: String) = request(
+        "PUT",
+        "/sessions/$id/self-speaker?$PENDING_QUERY",
+        JSONObject().put("speakerKey", speakerKey).toString().toByteArray(),
+        contentType = "application/json",
+    )
 
     /**
      * `GET /sessions/{id}/events`（SSE, #144）。`state` は状態の全体（保留中のカードを含む）、
@@ -157,7 +170,13 @@ internal class SessionClient(private val baseUrl: String = DEFAULT_SERVER_URL) {
             analyzedSeconds = json.getDouble("analyzedSeconds"),
             speakers = List(speakers.length()) { index ->
                 val speaker = speakers.getJSONObject(index)
-                Speaker(speaker.getInt("speaker"), speaker.getDouble("seconds"), speaker.getInt("turns"), speaker.getDouble("share"))
+                Speaker(
+                    speaker.getInt("speaker"),
+                    speaker.getDouble("seconds"),
+                    speaker.getInt("turns"),
+                    speaker.getDouble("share"),
+                    key = speaker.optionalText("key"),
+                )
             },
             summary = (json.opt("summary") as? String)?.trim()?.takeIf { it.isNotEmpty() },
             feedback = json.optJSONArray("feedback")?.let { entries ->
