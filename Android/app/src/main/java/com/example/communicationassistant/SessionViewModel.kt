@@ -252,7 +252,7 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
                 val serverUrl = initial.serverUrl
                 val client = SessionClient(serverUrl)
                 val voiceProfile = if (enroll) null else voiceProfiles.getString(serverUrl, null)
-                val session = client.start(enroll, voiceProfile)
+                val session = client.start(enroll, voiceProfile, allSpeakers = initial.notificationSettings.demoMode)
                 if (!stop.get()) {
                     val recordingStartedAtMillis = System.currentTimeMillis()
                     mutableState.update {
