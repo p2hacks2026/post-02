@@ -92,7 +92,8 @@ for (let run = 1; run <= repeat; run++) {
     await relay.stop().catch(error => console.error(error.message));
 
     for (const [id, card] of cards) {
-        const key = normalize(card.target ?? '');
+        // AI が誤変換を直したカードは、聞こえた表記（heard）で文字起こしを探す
+        const key = normalize(timings.get(id)?.heard || card.target || '');
         // 回答候補は、答えの語が会話に前から出ていることがあるので、常に質問の文末から測る
         const first = card.category === '回答候補' ? null : heard.find(entry => key && normalize(entry.text).includes(key));
         if (!first) {
