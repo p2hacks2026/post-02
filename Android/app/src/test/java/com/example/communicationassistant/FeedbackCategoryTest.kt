@@ -282,4 +282,13 @@ class FeedbackCategoryTest {
             NotificationSettings.fromStored(noisyStored),
         )
     }
+
+    @Test
+    fun assignsExclamationIconsOnlyToSlipAndWarningCards() {
+        assertEquals(R.drawable.ic_feedback_alert, feedbackCardIconRes(FeedbackCategory.Slip.tone))
+        assertEquals(R.drawable.ic_feedback_warning, feedbackCardIconRes(FeedbackCategory.Warning.tone))
+        assertEquals(R.drawable.ic_feedback_warning, feedbackCardIconRes(null))
+        assertNull(feedbackCardIconRes(FeedbackCategory.Glossary.tone))
+        assertNull(feedbackCardIconRes(FeedbackCategory.AnswerHint.tone))
+    }
 }
