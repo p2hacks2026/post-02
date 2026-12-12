@@ -6,6 +6,10 @@ import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -534,12 +538,10 @@ private fun EndConversationSheet(onContinue: () -> Unit, onFinish: () -> Unit) {
     ModalBottomSheet(
         onDismissRequest = { if (!closing) onContinue() },
         sheetState = sheetState,
-        sheetGesturesEnabled = false,
         shape = EndingSheetShape,
         containerColor = AppPalette.Navy,
         contentColor = AppPalette.Cream,
         scrimColor = Color.Black.copy(alpha = 0.25f),
-        properties = ModalBottomSheetProperties(shouldDismissOnClickOutside = false),
         dragHandle = null,
     ) {
         Column(
@@ -1048,7 +1050,8 @@ private fun ConversationFeedback(feedback: List<FeedbackItem>, waiting: Boolean)
             if (feedback.isEmpty()) {
                 Text(if (waiting) "通知はまだありません。" else "通知はありません。")
             }
-            feedback.asReversed().forEach { FeedbackCard(it) }
+            // id のあるカードは、保留中から完成に変わっても同じ位置のまま置き換える
+            feedback.asReversed().forEach { item -> key(item.id ?: item) { FeedbackCard(item) } }
         }
     }
 }
@@ -1091,20 +1094,46 @@ internal fun FeedbackCard(item: FeedbackItem) {
             )
             // #112: 用語解説・回答候補は「対象：説明」、失言・敬語は「「発言」：説明」の形で示す。
             val target = item.targetLabel
-            Text(
-                buildAnnotatedString {
-                    if (target != null) {
-                        withStyle(SpanStyle(fontSize = 19.sp)) { append(target) }
-                        append("：")
-                    }
-                    append(item.message)
-                },
-                Modifier.align(Alignment.CenterStart).padding(top = 16.dp),
-                fontFamily = if (alert) FontFamily.Serif else DisplayFont,
-                fontSize = if (target != null) 16.sp else 19.sp,
-                lineHeight = 24.sp,
-                fontWeight = if (alert) FontWeight.ExtraBold else FontWeight.Normal,
-            )
+            if (item.pending) {
+                PendingFeedbackBody(target, Modifier.align(Alignment.CenterStart).padding(top = 16.dp))
+            } else {
+                Text(
+                    buildAnnotatedString {
+                        if (target != null) {
+                            withStyle(SpanStyle(fontSize = 19.sp)) { append(target) }
+                            append("：")
+                        }
+                        append(item.message)
+                    },
+                    Modifier.align(Alignment.CenterStart).padding(top = 16.dp),
+                    fontFamily = if (alert) FontFamily.Serif else DisplayFont,
+                    fontSize = if (target != null) 16.sp else 19.sp,
+                    lineHeight = 24.sp,
+                    fontWeight = if (alert) FontWeight.ExtraBold else FontWeight.Normal,
+                )
+            }
+        }
+    }
+}
+
+/** 本文の生成待ちのカード（#145）。対象は先に出し、本文の位置に明滅するスケルトンを置く。 */
+@Composable
+private fun PendingFeedbackBody(target: String?, modifier: Modifier) {
+    val transition = rememberInfiniteTransition(label = "skeleton")
+    val alpha by transition.animateFloat(
+        initialValue = 0.2f,
+        targetValue = 0.5f,
+        animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
+        label = "skeletonAlpha",
+    )
+    val color = LocalContentColor.current
+    Column(
+        modifier.fillMaxWidth().semantics { contentDescription = "${target.orEmpty()}の説明を準備中" }.testTag("pendingFeedback"),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (target != null) Text(target, fontFamily = DisplayFont, fontSize = 19.sp, lineHeight = 24.sp)
+        listOf(0.9f, 0.6f).forEach { width ->
+            Box(Modifier.fillMaxWidth(width).height(12.dp).clip(RoundedCornerShape(6.dp)).background(color.copy(alpha = alpha)))
         }
     }
 }

@@ -128,7 +128,7 @@ internal fun glassHudContent(state: SessionUiState): GlassHudContent {
     val transcript = transcriptLines(result).takeLast(TRANSCRIPT_LINES).map { it.takeLast(TRANSCRIPT_LINE_CHARS) }
     val conversation = result?.id.orEmpty()
     val cards = state.feedback.mapIndexedNotNull { index, item ->
-        GlassCard("$conversation#$index", item).takeIf { state.notificationSettings.allows(item) }
+        GlassCard("$conversation#$index", item).takeIf { !item.pending && state.notificationSettings.allows(item) }
     }
     return GlassHudContent(true, status, result?.speakers.orEmpty(), transcript, cards, null, false)
 }

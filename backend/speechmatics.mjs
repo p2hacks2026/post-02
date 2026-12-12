@@ -155,7 +155,10 @@ export function openSpeechmatics(apiKey, callbacks, Socket = WebSocket, { enroll
                     // 確定済みの文は segments 側に載るため、暫定は未確定の続きだけを返す
                     const continues = Boolean(text && line && (!speaker || speaker === line.speaker));
                     const known = speakers.length && speakers.every(label => label === speaker) ? speaker : undefined;
-                    callbacks.partial(text, known ?? (continues ? line.speaker : undefined), continues);
+                    const partialSpeaker = known ?? (continues ? line.speaker : undefined);
+                    // 先行判定用に、確定済みで未送信の続きと暫定を合わせた文全体も渡す
+                    const unsent = relay.line && relay.line.speaker === partialSpeaker ? relay.line.text : '';
+                    callbacks.partial(text, partialSpeaker, continues, text ? appendText(unsent, text) : '');
                     break;
                 }
                 case 'AddTranscript': {

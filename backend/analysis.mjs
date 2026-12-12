@@ -1,6 +1,6 @@
 export const SAMPLE_RATE = 16_000;
 export const BYTES_PER_SECOND = SAMPLE_RATE * 2;
-export const MAX_SECONDS = 300;
+export const MAX_SECONDS = 10_800;
 
 const MIN_WARNING_SECONDS = 10;
 const WARNING_SHARE = 0.7;
