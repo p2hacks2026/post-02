@@ -1101,7 +1101,7 @@ internal fun FeedbackCard(item: FeedbackItem) {
                     buildAnnotatedString {
                         if (target != null) {
                             withStyle(SpanStyle(fontSize = 19.sp)) { append(target) }
-                            append(if (item.message.contains('\n')) "：\n" else "：")
+                            append("：")
                         }
                         append(item.message)
                     },
