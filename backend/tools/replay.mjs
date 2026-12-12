@@ -76,8 +76,7 @@ for (let run = 1; run <= repeat; run++) {
         for (let length = 0; length < text.length;) {
             length = Math.min(text.length, Math.max(length + 1, Math.round((Date.now() - started) / 1000 * cps)));
             const partial = text.slice(0, length);
-            // 本人の発言は起点にしない（本人が先に言った語を、相手の発言からの遅れとして数えない）
-            if (speaker !== '本人') heard.push({ at: Date.now(), text: partial, speaker, end: length === text.length });
+            heard.push({ at: Date.now(), text: partial, speaker, end: length === text.length });
             log('partial', { speaker, text: partial });
             relay.onPartial(speaker, partial);
             if (length < text.length) await sleep(partialMs);
@@ -94,8 +93,13 @@ for (let run = 1; run <= repeat; run++) {
     for (const [id, card] of cards) {
         // AI が誤変換を直したカードは、聞こえた表記（heard）で文字起こしを探す
         const key = normalize(timings.get(id)?.heard || card.target || '');
-        // 回答候補は、答えの語が会話に前から出ていることがあるので、常に質問の文末から測る
-        const first = card.category === '回答候補' ? null : heard.find(entry => key && normalize(entry.text).includes(key));
+        const isSelfWarning = card.category === '警告' || card.category === '失言';
+        const targetLogs = heard.filter(entry => (isSelfWarning ? entry.speaker === '本人' : entry.speaker !== '本人'));
+        // 回答候補は、答えの語が会話の前の方に出ていることがあるので、質問の行（判定に使った本文）が届いた時刻から測る
+        const first = card.category === '回答候補'
+            ? null
+            : (targetLogs.find(entry => key && normalize(entry.text).includes(key))
+                ?? (isSelfWarning ? targetLogs.filter(entry => entry.end && entry.at <= card.first).at(-1) : null));
         if (!first) {
             if (card.category === '回答候補') {
                 // 質問の行（判定に使った本文）が届いた時刻から測る。分からなければ、カードより前の最後の文末から
