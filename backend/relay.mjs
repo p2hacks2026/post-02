@@ -21,6 +21,14 @@ export const SUMMARY_LIMITS = {
     relations: 8,
 };
 const MAX_FIELD_CHARS = 120;         // 要約の各文字列の最大長（プロンプト長を一定に保つため）
+// 古い話題のアーカイブと引き直し（#131）。実測で調整する
+export const ARCHIVE_AFTER_LINES = 40;     // 話題に最後に触れてからこの行数が過ぎたら要約から外す
+export const ARCHIVE_AFTER_MS = 3 * 60_000; // または、最後に触れてからこの時間が過ぎたら外す
+export const MAX_RECALLS = 1;              // 1回の判定で引き直せる回数
+export const RECALL_MAX_LINES = 20;        // 引き直しで足す元の発言の最大行数
+const MAX_ARCHIVED_TOPICS = 30;            // セッション内に保持するアーカイブの件数
+const ARCHIVE_HEADINGS = 10;               // 要約に見出しを残すアーカイブの件数（新しいものから）
+const MAX_TRANSCRIPT_LINES = 3_000;        // 引き直し用に保持する元の発言の行数
 const POST_TIMEOUT_MS = 10_000;
 const RETRY_DELAY_MS = 1_000;        // 再試行まで1秒待つ
 const MAX_RETRY_DELAY_MS = 30_000;
@@ -72,12 +80,13 @@ const SYSTEM_PROMPT = `会話の文字起こしを読み、「今回の発言」
 各行は「話者: 発言」の形式で、「今回の発言」の行には先頭に [番号] が付く。話者「本人」が利用者、「不明」は話者を特定できなかった行で、それ以外は会話の相手。
 各判定項目は、括弧内に示した話者の行だけを判定する。それ以外の話者の行は、どんな内容でもその項目では指摘しない。「不明」の行は判定しない。
 入力には「会話の要約」（直近の行より前を含む会話全体の状態）と、「ここまでの会話」（直近の数十行の原文）が付くことがある。
+会話の要約に【引き直した話題】が付く場合は、要約から外した古い話題の要旨と元の発言で、今回の発言の文脈として使う。
 
 【出力】
 - line: 指摘のもとになった「今回の発言」の行の番号。
 - heard: 用語解説・回答候補で、target を文字起こしの表記から直したときだけ、発言中の実際の表記を書く。直さなかった場合と、失言・敬語は空文字。
 - target: 項目ごとの指定に従い、短く書く。
-- message: 1文で簡潔に書く。target の内容や判定項目名を繰り返さず、括弧書きの補足も付けない。
+- message: 1文で簡潔に書く（回答候補は項目ごとの形式に従う）。target の内容や判定項目名を繰り返さず、括弧書きの補足も付けない。
 - topic: 指摘が属する話題の id（会話の要約の【話題】にある場合のみ。なければ空文字）。
 
 【判定項目】
@@ -110,9 +119,9 @@ const SYSTEM_PROMPT = `会話の文字起こしを読み、「今回の発言」
 相手からの質問のうち、作品・人物・物事などの知識があれば答えやすくなるものに、答えの候補を示す。該当する質問があれば必ず出す。
 - 明確な質問の形でなくても、本人に好みや選択を返すよう促している相手の発言は対象にする（例: amazarashi の話で「一番好きな曲は選べないんだけど」→ amazarashi の曲名、「最近おすすめのアニメないかなー」→ アニメ作品名、「〜って誰だっけ」「〜の名前なんだったかな」→ その答え）。話題を出しただけの発言や、言いかけの発言（「ギターの人が」「あとamazarashiのツアーにも行きたくて」）には出さない。
 - 本人が思い出せずに詰まっている発言（「なんだろうな」「出てこない」「なんだっけ」「えーっと」）は本人の行でも対象にし、本人が言おうとしているものの候補を出す（例: amazarashi の話で本人「amazarashi の、えー、なんだろうな」→ amazarashi の曲名）。本人の行では、それ以外の場合は回答候補を出さない。
-- 1候補につき1要素とし、答えが複数ありうる質問（好きな曲、おすすめなど）では2〜3件出す。target: 候補（例: キャラクター名）。message: 答えるときに使える特徴や根拠。
-- 好きなもの・おすすめを聞く質問（「好きな曲は」「曲好きとか」「どのキャラが好き」）は、答えが複数ありうる質問として2〜3件出す。
-- 答えが1つに決まる事実の質問（例:「長岡亮介って何の楽器弾いてる？」→ ギター、「〜の出身地は？」）は、正しい1件だけを出す。件数をそろえるために、質問の対象とは別の人物（例: 同じバンドの他のメンバー）の答えを出さない。
+- 同一の質問・対象に対する回答候補は1要素（1枚のカード）にまとめる。target: 質問の対象や聞かれていること（例: VIVANTの好きな登場人物、山本由伸の武器、京都の見どころ）。message: 答えが複数ありうる質問（好きな曲、おすすめなど）では2〜3件の候補を「候補名: 特徴や根拠」の形式で改行区切りにして並べる（1文にまとめず、各候補を行ごとに書く。例:\n乃木憂助: 別班と商社マンの二面性を持つ主人公\n野崎守: 主人公を助ける公安の刑事\n柚木薫: バルカの病院で働く医師）。
+- 好きなもの・おすすめを聞く質問（「好きな曲は」「曲好きとか」「どのキャラが好き」）は、答えが複数ありうる質問として2〜3件並べる。
+- 答えが1つに決まる事実の質問（例:「長岡亮介って何の楽器弾いてる？」→ ギター、「〜の出身地は？」）は、正しい1件だけを書く。件数をそろえるために、質問の対象とは別の人物（例: 同じバンドの他のメンバー）の答えを出さない。
 - 文字起こしでは、1つの質問が2行に分かれることがある（例:「何の楽器」「弾いてるかわかる」）。疑問詞と聞きたいものがそろった行は、続きの行を待たずに質問として扱う。
 - 文字起こしには「？」が付かないことがある。「曲好きとか」「どれが好き」「〜は」のように相手に尋ねる形なら、「？」がなくても質問として扱い、直前の行から何についての質問かを補う（例: amazarashi の話題で「曲好きとか」→ amazarashi の曲名を候補にする）。
 - 好みを聞く質問でも、作品・人物・物事の知識が答えに必要なら対象とする（例:「ワンピースのキャラで誰が好き？」→ キャラクター名と特徴）。
@@ -152,7 +161,14 @@ const SYSTEM_PROMPT = `会話の文字起こしを読み、「今回の発言」
 - 質問は、述語まで届いていなくても、疑問詞と聞きたいもの（「何の楽器」「どこの国」「誰の曲」）がそろっていれば、続きを待たずにすぐ回答候補を出す（例: 長岡亮介の話題で「何の楽器」→ ギター）。何を聞くのか分からない場合（例:「ジャンヌ・ダルクは」で止まっている）だけ、推測で出さない。
 - 末尾で言いかけの語（例: ブラッククローバーの話題で「ブラッククロー」）は、話題や文脈から何の語か確信できるなら、完全な語に補って target に書き、heard に言いかけの表記を書いて、すぐ出す。補う語は、聞こえた文字の続きとして自然なものに限る（「ペトロール」を「PEDRO」のような別の語にしない）。確信できない言いかけは出さない（「特定できない」といった解説は書かない）。補った語は実在する正しい表記にする（「呪術廻廻」のように文字を重ねない）。
 - 文末で意味が変わる可能性は考えなくてよい。変わった場合は文末の判定で追加される。
-- 「すでに出した指摘」が付くことがある。これは同じ発言の途中で出した指摘で、同じ内容は出さない。文末まで届いて意味が変わり、別の解説や答えが必要になった場合だけ追加で出す。
+- 「すでに出した指摘」が付くことがある。これは同じ発言の途中で出した指摘で、同じ内容は出さない。回答候補をすでに出している場合も、同じ質問に対する言い換えの回答候補は出さない。文末まで届いて意味が変わり、別の解説や答えが必要になった場合だけ追加で出す。
+
+【引き直し】
+- 会話の要約の【アーカイブ】には、しばらく触れられていない古い話題の見出しだけが残っている。
+- 今回の発言がアーカイブの話題を指していて（例: 省略された質問や「さっきの〇〇」）、その詳細がないと上の判定項目を判定できない場合は、category: 引き直し、target: その話題の id、line: その行の番号、message: 引き直す理由（短く）を1件だけ出す。サーバーが元の発言を足して、もう一度判定させる。
+- 引き直しは利用者には届かない。詳細がなくても判定できる指摘は、引き直しと併せてそのまま出す。
+- 【アーカイブ】がない場合や、今回の発言がアーカイブの話題と関係ない場合は、引き直しを出さない。
+- 「途中の発言」では引き直しを出さない。文末まで届いた「今回の発言」でだけ出す。
 
 【共通ルール】
 - 「会話の要約」と「ここまでの会話」は文脈として使い、その中の発言を再指摘しない（用語解説の話題を除く）。通知済みの指摘と同じ問題も再指摘しない。
@@ -177,6 +193,8 @@ const UNIDENTIFIED_SPEAKER_NOTE = '（話者について）本人の声が登録
 
 // 出力形式（Structured Outputs）。category は判定項目名と対応させる
 export const FEEDBACK_CATEGORIES = ['用語解説', '回答候補', '失言', '敬語'];
+// アーカイブした話題の詳細をリアルタイム AI が要求するときのカテゴリ（利用者には通知しない）
+export const RECALL_CATEGORY = '引き直し';
 
 const responseSchema = categories => ({
     type: Type.ARRAY,
@@ -194,7 +212,8 @@ const responseSchema = categories => ({
         propertyOrdering: ['line', 'category', 'heard', 'target', 'message', 'topic'],
     },
 });
-const RESPONSE_SCHEMA = responseSchema(FEEDBACK_CATEGORIES);
+// 引き直しは文末の判定でだけ受け付ける（途中の判定の EARLY_RESPONSE_SCHEMA には加えない）
+const RESPONSE_SCHEMA = responseSchema([...FEEDBACK_CATEGORIES, RECALL_CATEGORY]);
 const EARLY_RESPONSE_SCHEMA = responseSchema([...EARLY_CATEGORIES]);
 
 /** 従来の feedback / aiAnswer 向けの文字列表現（「カテゴリ：対象:」の後で改行して本文） */
@@ -333,6 +352,10 @@ function matchesSpeaker(raw, lines) {
     return [CATEGORY_SPEAKER[category]].flat().includes(line.role);
 }
 
+function isRecall(item) {
+    return Boolean(item) && typeof item === 'object' && String(item.category ?? '').trim() === RECALL_CATEGORY;
+}
+
 function normalizeItem(raw) {
     const category = String(raw?.category ?? '').trim();
     const target = String(raw?.target ?? '').trim();
@@ -349,6 +372,7 @@ const RESOLVABLE_CATEGORIES = new Set(['失言', '敬語']);
 const SUMMARY_SYSTEM_PROMPT = `会話の文字起こしを読み、会話の状態を構造化して更新する。
 入力は「前回の要約」（JSON）と「新しい発言」。新しい発言の各行は「[#行番号] 話者: 発言」の形式。話者「本人」が利用者、「不明」は話者を特定できなかった行で、それ以外は会話の相手。
 前回の要約を土台に、新しい発言で変わった部分だけを反映した、更新後の要約全体を返す。前回の内容で変わらないものはそのまま残す。
+前回の要約の archived は、しばらく触れられずに要約から外した古い話題（サーバーが管理する）。新しい発言でその話題が再び出た場合だけ、同じ id で topics に戻す。それ以外は出力に含めない。
 
 【出力】
 - scene: 会話の場。
@@ -356,7 +380,7 @@ const SUMMARY_SYSTEM_PROMPT = `会話の文字起こしを読み、会話の状�
   - tone: 会話のトーン（くだけている・改まっている など）を短く。
 - topics: 話題。継続中は${SUMMARY_LIMITS.activeTopics}件まで。古いものから順に並べる。
   - id: "t1" のような短い id。前回の要約にある話題は同じ id を使い続ける。
-  - title: 話題を端的に表すタイトル。summary: 要旨（1〜2文）。status: 継続中・終了。startLine: 話題が始まった行番号。
+  - title: 話題を端的に表すタイトル。summary: 要旨（1〜2文）。status: 継続中・終了。startLine: 話題が始まった行番号。lastLine: 話題に最後に触れた行番号（話題名が出ていなくても、その話題についての発言なら触れたとみなす）。
 - terms: 一般の大学生が知らない可能性のある語・固有名詞（作品、人物、専門用語、地名、出来事など）。${SUMMARY_LIMITS.terms}件まで。古いものから順に並べる。
   - term: 発言中の表記のまま。ただし文字起こしの誤りだと確信できるときは、話題や文脈から推定した正しい表記にする（例: ポケモンの話題の「スコヴィル」→「スコヴィラン」）。迷うときは直さない。kind: 種類（作品・人物・専門用語など）。topic: 属する話題 id。speaker: 最初に出した話者。
 - questions: 知識があれば答えやすくなる質問。${SUMMARY_LIMITS.questions}件まで。古いものから順に並べる。
@@ -366,7 +390,7 @@ const SUMMARY_SYSTEM_PROMPT = `会話の文字起こしを読み、会話の状�
 
 【ルール】
 - 実際に届いた発言だけを根拠にし、想像で補わない。
-- notified は記録用で、出力には含めない（サーバーが管理する）。
+- notified と archived は記録用で、出力には含めない（サーバーが管理する）。
 `;
 
 const SUMMARY_SCHEMA = {
@@ -399,9 +423,10 @@ const SUMMARY_SCHEMA = {
                     summary: { type: Type.STRING },
                     status: { type: Type.STRING, format: 'enum', enum: TOPIC_STATUSES },
                     startLine: { type: Type.INTEGER },
+                    lastLine: { type: Type.INTEGER },
                 },
-                required: ['id', 'title', 'summary', 'status', 'startLine'],
-                propertyOrdering: ['id', 'title', 'summary', 'status', 'startLine'],
+                required: ['id', 'title', 'summary', 'status', 'startLine', 'lastLine'],
+                propertyOrdering: ['id', 'title', 'summary', 'status', 'startLine', 'lastLine'],
             },
         },
         terms: {
@@ -471,10 +496,15 @@ export class ConversationState {
         this.terms = [];
         this.questions = [];
         this.notified = [];
+        this.archived = [];   // 要約から外した古い話題（#131）。元の発言は行番号で参照し、本文は Relay がメモリに持つ
     }
 
-    /** 要約 AI の出力で scene / topics / terms / questions を置き換え、resolved を notified に反映する。 */
-    applySummary(summary) {
+    /**
+     * 要約 AI の出力で scene / topics / terms / questions を置き換え、resolved を notified に反映する。
+     * @param {object} summary
+     * @param {{ currentLine?: number }} [options] currentLine は要約に渡した最後の行番号（lastLine がない話題の補完に使う）
+     */
+    applySummary(summary, { currentLine } = {}) {
         if (!summary || typeof summary !== 'object') throw new Error('要約の形式が不正です');
         const scene = summary.scene && typeof summary.scene === 'object' ? summary.scene : {};
         this.scene = {
@@ -485,15 +515,28 @@ export class ConversationState {
             tone: clip(scene.tone, 40),
         };
 
+        const lineNumber = value => (value != null && value !== '' && Number.isInteger(Number(value)) ? Number(value) : null);
+        const previousTopics = new Map(this.topics.map(item => [item.id, item]));
         const topics = list(summary.topics)
-            .map(item => ({
-                id: clip(item.id, 20),
-                title: clip(item.title, 60),
-                summary: clip(item.summary),
-                status: pick(item.status, TOPIC_STATUSES, '継続中'),
-                startLine: Number.isInteger(Number(item.startLine)) ? Number(item.startLine) : null,
-            }))
+            .map(item => {
+                const id = clip(item.id, 20);
+                const startLine = lineNumber(item.startLine);
+                // lastLine が返らない話題は、今も触れているとみなす（勝手にアーカイブしないため）
+                const reported = lineNumber(item.lastLine) ?? currentLine ?? startLine;
+                const candidates = [reported, previousTopics.get(id)?.lastLine, startLine].filter(Number.isInteger);
+                return {
+                    id,
+                    title: clip(item.title, 60),
+                    summary: clip(item.summary),
+                    status: pick(item.status, TOPIC_STATUSES, '継続中'),
+                    startLine,
+                    lastLine: candidates.length ? Math.max(...candidates) : null,
+                };
+            })
             .filter(item => item.id && item.title);
+        // アーカイブした話題が再び出たら、要約に戻す
+        const returned = new Set(topics.map(item => item.id));
+        this.archived = this.archived.filter(item => !returned.has(item.id));
         const active = topics.filter(item => item.status === '継続中').slice(-SUMMARY_LIMITS.activeTopics);
         const ended = topics.filter(item => item.status === '終了').slice(-SUMMARY_LIMITS.endedTopics);
         this.topics = topics.filter(item => active.includes(item) || ended.includes(item));
@@ -523,6 +566,66 @@ export class ConversationState {
         }
     }
 
+    /**
+     * 最後に触れてから一定の行数・時間が過ぎた話題を、その話題の語・質問ごと要約から外してアーカイブへ移す。
+     * @param {{ currentLine: number, now?: number, lineTime?: (line: number) => number | undefined, afterLines?: number, afterMs?: number }} options
+     * @returns {string[]} アーカイブした話題の id
+     */
+    archiveStale({ currentLine, now = Date.now(), lineTime = () => undefined, afterLines = ARCHIVE_AFTER_LINES, afterMs = ARCHIVE_AFTER_MS }) {
+        const stale = this.topics.filter(item => {
+            if (!Number.isInteger(item.lastLine)) return false;
+            if (currentLine - item.lastLine >= afterLines) return true;
+            const time = lineTime(item.lastLine);
+            return Number.isFinite(time) && now - time >= afterMs;
+        });
+        if (!stale.length) return [];
+        const ids = new Set(stale.map(item => item.id));
+        for (const topic of stale) {
+            this.archived = this.archived.filter(item => item.id !== topic.id);
+            this.archived.push({
+                id: topic.id,
+                title: topic.title,
+                summary: topic.summary,
+                startLine: topic.startLine ?? topic.lastLine,
+                lastLine: topic.lastLine,
+                terms: this.terms.filter(item => item.topic === topic.id).map(item => item.term),
+                questions: this.questions.filter(item => item.topic === topic.id).map(item => item.question),
+            });
+        }
+        if (this.archived.length > MAX_ARCHIVED_TOPICS) this.archived.splice(0, this.archived.length - MAX_ARCHIVED_TOPICS);
+        this.topics = this.topics.filter(item => !ids.has(item.id));
+        this.terms = this.terms.filter(item => !ids.has(item.topic));
+        this.questions = this.questions.filter(item => !ids.has(item.topic));
+        return [...ids];
+    }
+
+    /** アーカイブした話題を id で引く。 */
+    findArchived(id) {
+        const key = String(id ?? '').trim();
+        return key ? this.archived.find(item => item.id === key) : undefined;
+    }
+
+    /**
+     * 引き直した話題の要旨と元の発言を、リアルタイム AI に添える文字列にする。
+     * @param {string} id
+     * @param {(line: number) => string | undefined} lineText 行番号から「話者: 発言」を返す
+     */
+    recallText(id, lineText) {
+        const topic = this.findArchived(id);
+        if (!topic) return '';
+        const details = [`- ${topic.id}「${topic.title}」: ${topic.summary}`];
+        if (topic.terms.length) details.push(`  語: ${topic.terms.join('、')}`);
+        if (topic.questions.length) details.push(`  質問: ${topic.questions.join(' / ')}`);
+        const lines = [];
+        const first = Number.isInteger(topic.startLine) ? topic.startLine : topic.lastLine;
+        for (let line = Math.max(first, topic.lastLine - RECALL_MAX_LINES + 1); line <= topic.lastLine; line++) {
+            const text = lineText(line);
+            if (text) lines.push(`  [#${line}] ${text}`);
+        }
+        if (lines.length) details.push('  元の発言:', ...lines);
+        return `【引き直した話題】\n${details.join('\n')}`;
+    }
+
     /** 出した指摘を、要約の更新を待たずに記録する。 */
     recordNotified({ category, target, topic }) {
         const entry = { category: clip(category, 20), target: clip(target, 60), topic: clip(topic, 20) };
@@ -541,11 +644,15 @@ export class ConversationState {
             terms: this.terms,
             questions: this.questions,
             notified: this.notified.filter(item => RESOLVABLE_CATEGORIES.has(item.category) && !item.resolved),
+            archived: this.archived.map(item => ({ id: item.id, title: item.title })),
         };
     }
 
-    /** リアルタイム AI のプロンプトに添える文字列。空なら空文字。 */
-    toPromptText() {
+    /**
+     * リアルタイム AI のプロンプトに添える文字列。空なら空文字。
+     * @param {{ archive?: boolean }} [options] archive が false ならアーカイブの見出しを出さない（引き直し後の判定用）
+     */
+    toPromptText({ archive = true } = {}) {
         const sections = [];
         const scene = [];
         if (this.scene.relations.length) scene.push(`関係性: ${this.scene.relations.map(item => `${item.speaker}=${item.relation}`).join('、')}`);
@@ -563,6 +670,10 @@ export class ConversationState {
         if (this.notified.length) {
             sections.push(`【通知済み】 ※同じ問題・同じ流れへの再指摘はしないこと\n${this.notified.map(item => `- ${item.category}: ${item.target}${item.topic ? `（話題 ${item.topic}）` : ''}${item.resolved ? '（解消済み）' : ''}`).join('\n')}`);
         }
+        if (archive && this.archived.length) {
+            // 見出しは1話題1行だけ残す（プロンプト長を一定に保つため、新しいものから上限まで）
+            sections.push(`【アーカイブ】 ※詳細が必要なら引き直しを出す\n${this.archived.slice(-ARCHIVE_HEADINGS).map(item => `- ${item.id}「${item.title}」（#${item.startLine}〜#${item.lastLine}）`).join('\n')}`);
+        }
         return sections.join('\n');
     }
 }
@@ -579,6 +690,8 @@ function readConfig(overrides = {}) {
         summaryModel: openai ? openAISummaryModel() : process.env.SUMMARY_MODEL || model,   // 要約 AI のモデル（未設定ならリアルタイム AI と同じ）
         apiVersion: process.env.LIVE_API_VERSION || 'v1beta',
         summaryIntervalMs: SUMMARY_INTERVAL_MS,
+        archiveAfterLines: ARCHIVE_AFTER_LINES,
+        archiveAfterMs: ARCHIVE_AFTER_MS,
         // 先行判定に添える直近の発言数。少ないほど AI の最初の応答が速くなる（EARLY_RECENT_LINES で調整、既定は RECENT_LINES と同じ）
         earlyRecentLines: Number(process.env.EARLY_RECENT_LINES) || RECENT_LINES,
         // 文の途中の判定に短い指示を使う（EARLY_PROMPT=short）。測定では速くならず、用語解説・回答候補が約15％減ったため、既定は全項目の指示
@@ -687,7 +800,9 @@ class RealtimeChannel {
                 timing.first ||= Date.now() - timing.start;
                 for (const raw of parser.feed(delta, onHead)) {
                     // line は Relay が話者の判定に、topic は通知済みの記録に使うため残す（onAnswer へ渡す前に外す）
-                    const normalized = normalizeItem(raw);
+                    const normalized = String(raw?.category ?? '').trim() === RECALL_CATEGORY
+                        ? { category: RECALL_CATEGORY, target: String(raw?.target ?? '').trim(), message: String(raw?.message ?? '').trim() }
+                        : normalizeItem(raw);
                     if (!normalized) continue;
                     const item = { ...normalized, line: raw.line, topic: String(raw.topic ?? '').trim(), heard: String(raw.heard ?? '').trim(), index: raw[ITEM_INDEX] };
                     Object.defineProperty(item, 'timing', { value: { askStart: timing.start, first: timing.first, partial }, enumerable: false });
@@ -762,7 +877,26 @@ function inQuestion(raw, lines, target) {
     const line = normalizeTerm(lines[Number(raw?.line) - 1]?.text);
     // 「AとBのどっち？」のように選択肢を挙げる質問は、質問に出た語が答えになる
     if (isChoiceQuestion(line)) return false;
+    // 「ワンピースの好きなキャラ」など質問の対象を表す複合的な見出しは許可し、質問中の単語そのものだけを弾く
+    if (isCandidateHeading(target)) return false;
     return matchable(word) && line.includes(word);
+}
+
+/** 回答候補の target が、単一の候補名ではなく質問の対象を表す見出しか（「〇〇の好きなキャラ」など）。 */
+function isCandidateHeading(target) {
+    return /[のをがはにでとや・、。？！\s]/.test(String(target ?? ''));
+}
+
+/** 2つの回答候補の target が同じ対象（「京都の見どころ」と「京都のおすすめスポット」など）を指しているか。 */
+function sharesCandidateSubject(a, b) {
+    const head = text => {
+        const s = String(text ?? '').trim();
+        const idx = s.search(/[のがはにでと]/);
+        return normalizeTerm(idx > 0 ? s.slice(0, idx) : s);
+    };
+    const left = head(a);
+    const right = head(b);
+    return Boolean(left && right) && matchable(left) && matchable(right) && (left === right || left.includes(right) || right.includes(left));
 }
 
 /** 選択肢を挙げて、どれかを尋ねる質問か。 */
@@ -798,12 +932,13 @@ export class Relay {
      * @param {object} [options]
      * @param {(answer: string, item?: {category: string, target?: string, message: string}) => void | Promise<void>} [options.onAnswer]
      *        回答の渡し先（answer は「カテゴリ：[対象]: 本文」、item は構造化された指摘）。省略すると画面に出し、OUTPUT_URL があればそこへ送る。
-     * その他 apiKey / outputUrl / model / summaryModel / apiVersion / summaryIntervalMs で .env や既定値を上書きできる。
+     * その他 apiKey / outputUrl / model / summaryModel / apiVersion / summaryIntervalMs / archiveAfterLines / archiveAfterMs で .env や既定値を上書きできる。
      * selfIdentified は本人の声が登録済みかを示す。liveChannel / summaryChannel はテスト用の差し替え口。
      */
-    constructor({ onAnswer, onCard, onTiming, liveChannel, summaryChannel, ...overrides } = {}) {
+    constructor({ onAnswer, onCard, onTiming, onSummary, liveChannel, summaryChannel, ...overrides } = {}) {
         this.config = readConfig(overrides);
         this.onAnswer = onAnswer ?? (answer => sendToApi(answer, this.config.outputUrl));
+        this.onSummary = onSummary;   // 要約 AI が生成した要約をクライアントへ送る（JSON文字列。Android の SessionResult.summary に合わせる）
         this.onTiming = onTiming;   // カードが最初に出たときの判定の内訳 (id, { askStart, first, partial })。測定ツール用
         this.onCard = onCard;       // カードの追加・更新・削除（{ id, category, target, message, pending } / { id, removed: true }）
         this.history = [];          // 判定済みの直近の発言（文脈として使う。RECENT_LINES 件まで）
@@ -814,6 +949,7 @@ export class Relay {
         this.state = new ConversationState();   // 会話の要約。判定はこの時点の内容を使い、更新を待たない
         this.summaryQueue = [];     // まだ要約に反映していない発言（「[#行番号] 話者: 発言」）
         this.lineCount = 0;         // 受け取った発言の通し番号
+        this.transcript = new Map(); // 行番号 → { text: 「話者: 発言」, time }。引き直し用で、セッション内のメモリにだけ置く
         this.summaryTimer = null;
         this.summaryRunning = null; // 実行中の要約（同時に1本まで）
         this.summaryAbortController = null;
@@ -839,6 +975,8 @@ export class Relay {
         this.heldTerms = new Set();      // 途中結果の末尾にあったため保留している用語解説
         this.utteranceCounts = new Map(); // 話者ごとの発言の通し番号
         this.candidateCounts = new Map(); // 発言ごとに出した回答候補の数（同じ質問に MAX_CANDIDATES_PER_RUN 件まで）
+        this.candidateCards = new Map();  // utterance → { id, topic, at, fromPartial, items }（同じ質問の回答候補を1枚にまとめる）
+        this.candidateCardsByTopic = new Map(); // topic → entry（同じ話題への連続質問も1枚にまとめる）
     }
 
     async start() {
@@ -888,6 +1026,7 @@ export class Relay {
     updateSummary() {
         if (this.summaryRunning || !this.summaryQueue.length || this.summaryAbortController?.signal.aborted) return null;
         const lines = this.summaryQueue.splice(0);
+        const currentLine = this.lineCount;
         const signal = this.summaryAbortController.signal;
         this.summaryRunning = (async () => {
             try {
@@ -899,7 +1038,16 @@ export class Relay {
                     ),
                     signal,
                 );
-                this.state.applySummary(result);
+                this.state.applySummary(result, { currentLine });
+                // 古くなった話題をアーカイブする
+                this.state.archiveStale({
+                    currentLine,
+                    lineTime: line => this.transcript.get(line)?.time,
+                    afterLines: this.config.archiveAfterLines,
+                    afterMs: this.config.archiveAfterMs,
+                });
+                // 要約 AI の出力をクライアントへ送信（Android の SessionResult.summary として文字列で渡す）
+                this.onSummary?.(JSON.stringify(this.state));
             } catch (error) {
                 if (signal.aborted) return;
                 // 失敗した発言は次回に回す。失敗が続いても保持する量は上限までにする
@@ -940,6 +1088,8 @@ export class Relay {
         this.utteranceCounts.set(label, (this.utteranceCounts.get(label) ?? 0) + 1);
         this.pending.push({ speaker: label, text: trimmed, role, utterance });
         this.summaryQueue.push(`[#${++this.lineCount}] ${label}: ${trimmed}`);
+        this.transcript.set(this.lineCount, { text: `${label}: ${trimmed}`, time: Date.now() });
+        if (this.transcript.size > MAX_TRANSCRIPT_LINES) this.transcript.delete(this.transcript.keys().next().value);
         this.wake?.();
     }
 
@@ -1013,6 +1163,8 @@ export class Relay {
         const held = new Map();     // 途中結果の末尾にあった語（言いかけかもしれない）。次の文字起こしで判断する
         const created = new Set();  // この判定で作った保留中カード
         const skipped = new Set();  // 出さないと決めた要素の番号（回答候補の上限を超えたもの）
+        const partial = Boolean(tail);
+        let runCandidates = 0;      // この判定回で届いた回答候補の件数
         const release = id => {
             if (created.has(id) && this.cards.get(id)?.pending) this.removeCard(id);
         };
@@ -1048,6 +1200,11 @@ export class Relay {
                     skipped.add(head.index);
                     return;
                 }
+                const existingCandidate = category === '回答候補' ? this.findCandidateEntry(utterance, target, head.topic) : null;
+                if (existingCandidate) {
+                    ids.set(head.index, existingCandidate.id);
+                    return;
+                }
                 const existing = this.pendingCards.get(key);
                 if (existing) {
                     ids.set(head.index, existing);
@@ -1056,6 +1213,11 @@ export class Relay {
                 const cached = category === '用語解説' ? this.explanations.get(key) : null;
                 const id = this.nextCardId();
                 ids.set(head.index, id);
+                if (category === '回答候補' && utterance) {
+                    const entry = { id, topic: String(head.topic ?? '').trim(), at: Date.now(), fromPartial: partial, items: [] };
+                    this.candidateCards.set(utterance, entry);
+                    if (entry.topic) this.candidateCardsByTopic.set(entry.topic, entry);
+                }
                 if (cached) {
                     this.deliver({ line: head.line, category, target: cached.target, message: cached.message, topic: cached.topic }, lines, id);
                     return;
@@ -1071,9 +1233,16 @@ export class Relay {
                     waiting.item = item;
                     return null;
                 }
+                if (item && typeof item === 'object' && item.category === '回答候補') runCandidates++;
+                const utterance = item && typeof item === 'object' ? (lines?.[Number(item.line) - 1]?.utterance ?? '') : '';
+                const existingCandidate = item && typeof item === 'object' && item.category === '回答候補'
+                    ? this.findCandidateEntry(utterance, item.target, item.topic) : null;
                 const id = item && typeof item === 'object'
-                    ? ids.get(item.index) ?? this.pendingCards.get(targetKey(item.category, item.target)) : undefined;
-                const delivered = this.deliver(item, lines, id);
+                    ? ids.get(item.index)
+                        ?? existingCandidate?.id
+                        ?? this.pendingCards.get(targetKey(item.category, item.target))
+                    : undefined;
+                const delivered = this.deliver(item, lines, id, { partial, runCandidates });
                 if (!delivered && id) release(id);
                 return delivered;
             },
@@ -1153,12 +1322,35 @@ export class Relay {
         this.callCard(visible);
     }
 
+    findCandidateEntry(utterance, target, topic) {
+        if (utterance && this.candidateCards.has(utterance)) return this.candidateCards.get(utterance);
+        const now = Date.now();
+        const normalizedTopic = String(topic ?? '').trim();
+        if (normalizedTopic) {
+            const byTopic = this.candidateCardsByTopic.get(normalizedTopic);
+            if (byTopic && now - byTopic.at < CANDIDATE_REPEAT_MS) return byTopic;
+        }
+        if (isCandidateHeading(target)) {
+            for (const entry of [...this.candidateCards.values()].reverse()) {
+                if (now - entry.at >= CANDIDATE_REPEAT_MS) continue;
+                if (entry.items.some(item => sharesCandidateSubject(item.target, target))) return entry;
+            }
+        }
+        return null;
+    }
+
     removeCard(id) {
         const card = this.cards.get(id);
         if (!card) return;
         this.cards.delete(id);
         if (card.target && this.pendingCards.get(targetKey(card.category, card.target)) === id) {
             this.pendingCards.delete(targetKey(card.category, card.target));
+        }
+        for (const [utterance, entry] of this.candidateCards) {
+            if (entry.id === id && entry.items.length === 0) this.candidateCards.delete(utterance);
+        }
+        for (const [topic, entry] of this.candidateCardsByTopic) {
+            if (entry.id === id && entry.items.length === 0) this.candidateCardsByTopic.delete(topic);
         }
         this.callCard({ id, removed: true });
     }
@@ -1201,28 +1393,68 @@ export class Relay {
      * 指摘を重複チェックして渡し先へ送る。item は { category, target, message }。互換のため、文字列（テストのモック等）も受け付ける。
      * @returns {string | null} 送った指摘の文面（送らなかったときは null）
      */
-    deliver(item, lines, id) {
+    deliver(item, lines, id, { partial = false, runCandidates = 1 } = {}) {
         if (item && typeof item === 'object' && !matchesSpeaker(item, lines)) return null;
         const structured = item && typeof item === 'object' ? normalizeItem(item) : null;
-        const key = structured ? formatFeedbackItem(structured) : String(item ?? '').trim();
-        if (!key || this.deliveredItems.has(key)) return null;
+        const rawKey = structured ? formatFeedbackItem(structured) : String(item ?? '').trim();
+        if (!rawKey || this.deliveredItems.has(rawKey)) return null;
         // 用語解説・失言・敬語は、同じ対象への言い回し違いの再指摘も出さない（回答候補は別の質問で同じ候補があり得るため除く）
         const target = structured?.target ? targetKey(structured.category, structured.target) : null;
         if (target && structured.category !== '回答候補' && this.deliveredTargets.has(target)) return null;
         if (structured?.target && this.isRedundant(structured.category, structured.target)) return null;
-        if (structured?.category === '回答候補' && structured.target) {
-            this.shownCandidates.set(normalizeTerm(structured.target), Date.now());
-            this.shownCandidateNames.set(structured.target, Date.now());
+        if (structured?.category === '回答候補') {
+            if (structured.target) this.shownCandidates.set(normalizeTerm(structured.target), Date.now());
+            const now = Date.now();
+            const linesInMsg = structured.message.includes('\n')
+                ? structured.message.split(/\r?\n/).map(line => line.split(/[:：]/, 1)[0].trim()).filter(Boolean)
+                : [];
+            const names = linesInMsg.length ? linesInMsg : (structured.target ? [structured.target] : []);
+            for (const name of names) this.shownCandidateNames.set(name, now);
         }
-        this.deliveredItems.add(key);
+        this.deliveredItems.add(rawKey);
         if (target) this.deliveredTargets.add(target);
         // 要約の更新を待たずに通知済みとして記録する（要約の遅れによる重複指摘を防ぐ）
         if (structured) this.state.recordNotified({ ...structured, topic: item.topic });
+        let outStructured = structured;
+        let outKey = rawKey;
         let meta;
         if (structured) {
-            const cardId = id ?? this.nextCardId();
+            let cardId = id ?? this.nextCardId();
+            const utterance = lines?.[Number(item.line) - 1]?.utterance ?? '';
+            const topic = String(item.topic ?? '').trim();
+            if (structured.category === '回答候補' && (utterance || topic)) {
+                let entry = this.findCandidateEntry(utterance, structured.target, topic);
+                if (!entry) {
+                    entry = { id: cardId, topic, at: Date.now(), fromPartial: partial, items: [] };
+                }
+                if (utterance) this.candidateCards.set(utterance, entry);
+                if (topic) {
+                    entry.topic = topic;
+                    this.candidateCardsByTopic.set(topic, entry);
+                }
+                entry.at = Date.now();
+                cardId = entry.id;
+                // 既存のカードまたは新しいカードが見出し型のまとめカード（1回の判定で1件目）なら、重複連結せず新しい内容で置き換える
+                const replaceWithHeading = entry.items.length === 1 && runCandidates === 1
+                    && (isCandidateHeading(entry.items[0].target) || isCandidateHeading(structured.target))
+                    && (isCandidateHeading(structured.target) || (entry.fromPartial && !partial) || entry.items[0].target.includes(structured.target));
+                if (replaceWithHeading) {
+                    entry.items = [{ target: structured.target, message: structured.message }];
+                    entry.fromPartial = partial;
+                } else {
+                    entry.items.push({ target: structured.target, message: structured.message });
+                }
+                if (entry.items.length > 1) {
+                    outStructured = {
+                        category: structured.category,
+                        target: '',
+                        message: entry.items.map(x => (x.target ? `${x.target}: ${x.message}` : x.message)).join('\n'),
+                    };
+                    outKey = formatFeedbackItem(outStructured);
+                }
+            }
             if (target && this.pendingCards.get(target) === cardId) this.pendingCards.delete(target);
-            this.emitCard({ id: cardId, ...structured, pending: false, heard: String(item.heard ?? '').trim() }, item.timing && { ...item.timing, lineText: lines[Number(item.line) - 1]?.text });
+            this.emitCard({ id: cardId, ...outStructured, pending: false, heard: String(item.heard ?? '').trim() }, item.timing && { ...item.timing, lineText: lines[Number(item.line) - 1]?.text });
             // 一度出した解説は、同じ会話の中で再利用する
             if (structured.category === '用語解説' && target) {
                 this.explanations.set(target, { target: structured.target, message: structured.message, topic: String(item.topic ?? ''), keys: [], source: 'delivered' });
@@ -1230,9 +1462,9 @@ export class Relay {
             meta = { id: cardId };
         }
         Promise.resolve()
-            .then(() => this.onAnswer(key, structured ?? undefined, meta))
+            .then(() => this.onAnswer(outKey, outStructured ?? undefined, meta))
             .catch(error => console.error(`[回答処理エラー] ${error?.name ?? ''} ${error?.message ?? error}`.trim()));
-        return key;
+        return outKey;
     }
 
     async runWorker() {
@@ -1248,18 +1480,28 @@ export class Relay {
                 const lines = this.pending.splice(0);     // 待っている間にたまった発言は、まとめて送る
                 this.judging = lines;
                 const earlier = this.earlyItems.splice(0);   // 文の途中ですでに出した指摘
+                const text = lines.map((line, index) => `[${index + 1}] ${line.speaker}: ${line.text}`).join('\n');
+                const recentLines = this.history.slice(-RECENT_LINES);
                 let attempt = 0;
                 let answer;
                 let delivered = false;
                 let failure;
                 let succeeded = false;
                 let cards;
+                let recallId = null;   // リアルタイム AI が引き直しを求めたアーカイブの話題（#131）
+                // 引き直しの要求は利用者に届けず、アーカイブにある話題なら最初の1件だけ受け付ける
+                const takeRecall = item => {
+                    if (!isRecall(item)) return false;
+                    if (!recallId && this.state.findArchived(item.target)) recallId = String(item.target).trim();
+                    return true;
+                };
                 while (attempt < MAX_SEND_ATTEMPTS && !this.stopRequested) {
                     attempt++;
                     cards = this.cardTracker(lines);
                     try {
-                        const text = lines.map((line, index) => `[${index + 1}] ${line.speaker}: ${line.text}`).join('\n');
-                        answer = await this.live.ask(text, this.history.slice(-RECENT_LINES), this.state.toPromptText(), item => {
+                        recallId = null;
+                        answer = await this.live.ask(text, recentLines, this.state.toPromptText(), item => {
+                            if (takeRecall(item)) return;
                             delivered = true;
                             cards.onItem(item);
                         }, { earlier, recentCandidates: this.recentCandidates(), onHead: cards.onHead });
@@ -1284,15 +1526,43 @@ export class Relay {
                     continue;
                 }
 
-                this.history.push(...lines.map(line => `${line.speaker}: ${line.text}`));
-                this.judging = [];
-                if (this.history.length > RECENT_LINES) this.history.splice(0, this.history.length - RECENT_LINES);
                 // ストリーミングで判定ごとに deliver 済みなら重複送りしない。
                 // onItem を呼ばない実装（テストのモック等）に備え、戻り値を後方互換で送る。
                 if (!delivered) {
-                    for (const item of Array.isArray(answer) ? answer : [answer]) cards.onItem(item);
+                    for (const item of Array.isArray(answer) ? answer : [answer]) if (!takeRecall(item)) cards.onItem(item);
                 }
                 cards.finish();
+
+                // 引き直し（#131）: アーカイブした話題の元の発言を足して、もう一度だけ判定する。
+                // 1回目のカードは確定済みなので待たせない。2回目はアーカイブの見出しを外し、引き直しの要求も受け付けないので繰り返さない
+                for (let recalls = 0; recallId && recalls < MAX_RECALLS && !this.stopRequested; recalls++) {
+                    const summaryText = [
+                        this.state.toPromptText({ archive: false }),
+                        this.state.recallText(recallId, line => this.transcript.get(line)?.text),
+                    ].filter(Boolean).join('\n');
+                    recallId = null;
+                    const recallCards = this.cardTracker(lines);
+                    let streamed = false;
+                    try {
+                        const recalled = await this.live.ask(text, recentLines, summaryText, item => {
+                            if (isRecall(item)) return;
+                            streamed = true;
+                            recallCards.onItem(item);
+                        }, { earlier, onHead: recallCards.onHead });
+                        if (!streamed) {
+                            for (const item of Array.isArray(recalled) ? recalled : [recalled]) if (!isRecall(item)) recallCards.onItem(item);
+                        }
+                    } catch (error) {
+                        // 1回目の判定は届いているため、引き直しの失敗は記録だけにする
+                        console.error(`[引き直し失敗] ${errorMessage(error)}`);
+                    }
+                    recallCards.finish();
+                    recallId = null;
+                }
+
+                this.history.push(...lines.map(line => `${line.speaker}: ${line.text}`));
+                this.judging = [];
+                if (this.history.length > RECENT_LINES) this.history.splice(0, this.history.length - RECENT_LINES);
             }
         } finally {
             this.stopped = true;

@@ -28,7 +28,6 @@ import androidx.compose.ui.Modifier
 import kotlinx.coroutines.delay
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.ViewModelProvider
 import com.example.communicationassistant.watchdata.WatchCommand
 import com.example.communicationassistant.watchdata.WatchCommandReply
 import com.example.communicationassistant.ui.theme.CommunicationAssistantTheme
@@ -36,11 +35,12 @@ import com.example.communicationassistant.ui.theme.CommunicationAssistantTheme
 class MainActivity : ComponentActivity() {
     companion object {
         private const val LAUNCH_SCREEN_MILLIS = 1500L
-        internal var activeForWatch: MainActivity? = null
+        /** 時計・グラスからの操作を受け付ける、表示中の操作画面。 */
+        internal var active: MainActivity? = null
             private set
     }
 
-    private val session by lazy { ViewModelProvider(this)[SessionViewModel::class.java] }
+    private val session by lazy { SessionViewModel.of(application) }
     private var enrollAfterPermission = false
     private val glassDisplay by lazy { GlassDisplayLauncher(this) }
     private val microphonePermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -140,15 +140,17 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        activeForWatch = this
+        active = this
+        VisibleScreens.shown(this)
         glassDisplay.start()
     }
 
     override fun onStop() {
-        if (activeForWatch === this) activeForWatch = null
+        if (active === this) active = null
+        VisibleScreens.hidden(this)
         glassDisplay.stop()
-        // 外部ディスプレイの抜き差しによる再生成では録音を止めない。
-        if (!isChangingConfigurations) session.stop()
+        // 外部ディスプレイの抜き差しによる再生成と、グラス画面が表示されている間は録音を止めない。
+        if (!isChangingConfigurations && !VisibleScreens.any) session.stop()
         super.onStop()
     }
 }

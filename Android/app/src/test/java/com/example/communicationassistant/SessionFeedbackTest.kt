@@ -45,7 +45,7 @@ class SessionFeedbackTest {
             .withResult(response.copy(warning = warning.copy(share = 0.80), feedback = listOf("補足")))
             .withResult(response)
 
-        assertEquals(listOf(FeedbackItem(FeedbackCategory.Balance, warning.detail()), FeedbackItem(null, "補足")), state.feedback)
+        assertEquals(listOf(FeedbackItem(FeedbackCategory.Warning, warning.detail(), subcategory = SUBCATEGORY_BALANCE), FeedbackItem(null, "補足")), state.feedback)
         assertEquals(null, state.result?.warning)
     }
 
