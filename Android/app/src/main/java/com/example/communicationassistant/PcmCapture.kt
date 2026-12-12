@@ -7,7 +7,6 @@ import android.media.MediaRecorder
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
-internal const val MAX_RECORDING_SECONDS = 300
 private const val SAMPLE_RATE = 16_000
 private const val READ_SAMPLES = SAMPLE_RATE / 10
 internal const val PCM_BYTES_PER_SECOND = SAMPLE_RATE * 2
@@ -16,7 +15,8 @@ private const val BYTES_PER_CHUNK = PCM_BYTES_PER_SECOND
 @SuppressLint("MissingPermission") // The activity requests RECORD_AUDIO before starting this path.
 internal suspend fun captureMicrophone(
     realtime: Boolean, stopping: () -> Boolean, send: (ByteArray) -> Unit,
-    maxSeconds: Int = MAX_RECORDING_SECONDS,
+    /** 録音の上限秒数。null なら上限なし（声の登録だけ上限を付ける）。 */
+    maxSeconds: Int? = null,
 ) {
     if (stopping()) return
     val channel = AudioFormat.CHANNEL_IN_MONO
@@ -38,7 +38,7 @@ internal suspend fun captureMicrophone(
         var chunk = ByteArray(chunkBytes)
         var used = 0
         var completedBytes = 0
-        while (!stopping() && completedBytes < maxSeconds * BYTES_PER_CHUNK) {
+        while (!stopping() && (maxSeconds == null || completedBytes < maxSeconds * BYTES_PER_CHUNK)) {
             currentCoroutineContext().ensureActive()
             val count = recorder.read(samples, 0, minOf(samples.size, (chunk.size - used) / 2), AudioRecord.READ_BLOCKING)
             check(count > 0) { "マイクの読み取りが中断されました ($count)。" }

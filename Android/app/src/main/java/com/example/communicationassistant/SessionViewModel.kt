@@ -323,7 +323,7 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
                     realtime = enroll || session.realtime,
                     stopping = stop::get,
                     send = enqueue,
-                    maxSeconds = if (enroll) 30 else MAX_RECORDING_SECONDS,
+                    maxSeconds = if (enroll) 30 else null,
                 )
             } finally {
                 pending.close()
