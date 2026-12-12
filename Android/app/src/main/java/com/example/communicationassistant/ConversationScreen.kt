@@ -87,12 +87,13 @@ import kotlinx.coroutines.launch
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-private val DisplayFont = FontFamily(Font(R.font.nikumaru))
-private val LabelFont = FontFamily(Font(R.font.corporate_logo_medium, FontWeight.Medium))
+internal val DisplayFont = FontFamily(Font(R.font.nikumaru))
+internal val LabelFont = FontFamily(Font(R.font.corporate_logo_medium, FontWeight.Medium))
+internal const val PressedScale = 0.95f
 private const val JellyDamping = 0.28f
 private const val JellySpreadX = 1.04f
 private const val JellySquashY = 0.92f
-private val PanelShape = RoundedCornerShape(20.dp)
+internal val PanelShape = RoundedCornerShape(20.dp)
 private val EndingSheetShape = RoundedCornerShape(topStart = 40.dp, topEnd = 40.dp)
 private val ConversationDate = DateTimeFormatter.ofPattern("yyyy / MM / dd  HH:mm", Locale.ROOT)
 
@@ -357,7 +358,7 @@ private fun ConversationHeader(title: String, onBack: () -> Unit, modifier: Modi
 }
 
 @Composable
-private fun ConversationButton(
+internal fun ConversationButton(
     title: String,
     hint: String?,
     onClick: () -> Unit,
@@ -877,12 +878,12 @@ private fun VoiceRegistrationSheet(
     }
 }
 
-private const val EnrollmentScript =
+internal const val EnrollmentScript =
     "「今日は天気も良くて、お出かけ日和ですね。最近気になっていたカフェがあるので、あとで行ってみませんか？" +
         "美味しいコーヒーとケーキがあるみたいなんです。それでは、今日も一日よろしくお願いします。」"
 
 @Composable
-private fun SpeechBalance(
+internal fun SpeechBalance(
     speakers: List<Speaker>,
     reviewing: Boolean = false,
     modifier: Modifier = Modifier,
@@ -1056,7 +1057,7 @@ private fun ConversationFeedback(feedback: List<FeedbackItem>, waiting: Boolean)
 }
 
 @Composable
-private fun FeedbackCard(item: FeedbackItem) {
+internal fun FeedbackCard(item: FeedbackItem) {
     val category = item.category
     val alert = category?.isAlert == true
     val background = when (category?.tone) {
