@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import test from 'node:test';
 import { setTimeout as pause } from 'node:timers/promises';
 import { BYTES_PER_SECOND, summarize, wav } from './analysis.mjs';
-import { ConversationState, EARLY_SYSTEM_PROMPT, JsonArrayStreamParser, RECENT_LINES, Relay, SUMMARY_LIMITS, buildRealtimePrompt, speakerRole } from './relay.mjs';
+import { ARCHIVE_AFTER_LINES, ConversationState, EARLY_SYSTEM_PROMPT, JsonArrayStreamParser, RECENT_LINES, Relay, SUMMARY_LIMITS, buildRealtimePrompt, speakerRole } from './relay.mjs';
 import { createBackend, getBackendMode } from './server.mjs';
 import { openSpeechmatics } from './speechmatics.mjs';
 
@@ -449,6 +449,157 @@ test('caps every section of the conversation state and renders it for the prompt
     assert.match(text, /- 敬語: 参られた（解消済み）/);
     assert.doesNotMatch(text, /語1（/);
     assert.throws(() => state.applySummary(null), /要約の形式が不正です/);
+});
+
+// ========== 古い話題のアーカイブと引き直し（#131） ==========
+// 前回の要約をそのまま返し、最初の質問でだけ話題 t1 を作る要約 AI（アーカイブした話題は前回の要約に含まれないため戻らない）
+function archivingSummaryMock() {
+    return summaryMock(({ previous, lines }) => {
+        if (!previous.topics.length && !previous.archived.length && lines.some(line => line.includes('キャンディキャンディ'))) {
+            return {
+                ...emptySummary(),
+                topics: [{ id: 't1', title: 'キャンディキャンディ', summary: 'S1 が好きなキャラを本人に聞いている。', status: '継続中', startLine: 1, lastLine: 1 }],
+                terms: [{ term: 'キャンディキャンディ', kind: '作品', topic: 't1', speaker: 'S1' }],
+                questions: [{ asker: 'S1', topic: 't1', question: 'キャンディキャンディのキャラの中で誰が好き？', condition: '', status: '未回答' }],
+            };
+        }
+        return { ...emptySummary(), topics: previous.topics, terms: previous.terms, questions: previous.questions };
+    });
+}
+
+async function archiveCandyTopic(relay, chat = 12) {
+    relay.onLine('S1', 'キャンディキャンディのキャラの中で誰が好き？');
+    await waitUntil(() => relay.state.topics.length > 0);
+    for (let i = 1; i <= chat; i++) relay.onLine(i % 2 ? '本人' : 'S1', `雑談${i}`);
+    await waitUntil(() => relay.state.archived.length > 0 && !relay.pending.length);
+}
+
+test('recalls an archived topic to answer an elliptical question about it', async t => {
+    t.mock.method(console, 'log', () => {});
+    const answers = [];
+    const elliptical = '女の子のキャラの中だと？';
+    // 要約に詳細がなければ引き直しを求め、元の発言が足されたら回答候補を出す、という判定を模す
+    const liveChannel = realtimeMock(({ text, summaryText }) => {
+        if (!text.includes(elliptical)) return [];
+        if (summaryText.includes('[#1] S1: キャンディキャンディのキャラの中で誰が好き？')) {
+            return [{ line: 1, category: '回答候補', target: 'キャンディ', message: '主人公の女の子。', topic: 't1' }];
+        }
+        return summaryText.includes('t1「キャンディキャンディ」') ? [{ line: 1, category: '引き直し', target: 't1', message: '省略された質問の対象がアーカイブにある。' }] : [];
+    });
+    const relay = new Relay({ apiKey: 'test-key', selfIdentified: true, liveChannel, summaryChannel: archivingSummaryMock(), summaryIntervalMs: 10, archiveAfterLines: 10, onAnswer: (_, item) => answers.push(item) });
+    await relay.start();
+    await archiveCandyTopic(relay);
+    relay.onLine('S1', elliptical);
+    await waitUntil(() => answers.length > 0);
+    await relay.stop();
+
+    // 話題は要約から外れ、見出しだけが残っている
+    assert.deepEqual(relay.state.topics, []);
+    assert.deepEqual(relay.state.terms, []);
+    assert.deepEqual(relay.state.questions, []);
+    const asks = liveChannel.asks.filter(ask => ask.text.includes(elliptical));
+    assert.equal(asks.length, 2, '引き直して、もう一度だけ判定する');
+    assert.match(asks[0].summaryText, /【アーカイブ】.*\n- t1「キャンディキャンディ」（#1〜#1）$/);
+    assert.doesNotMatch(asks[0].summaryText, /【話題】|誰が好き/);
+    assert.doesNotMatch(asks[1].summaryText, /【アーカイブ】/);
+    assert.match(asks[1].summaryText, /【引き直した話題】\n- t1「キャンディキャンディ」: .*\n {2}語: キャンディキャンディ\n {2}質問: キャンディキャンディのキャラの中で誰が好き？\n {2}元の発言:\n {2}\[#1\] S1: キャンディキャンディのキャラの中で誰が好き？/);
+    assert.equal(asks[1].text, asks[0].text);
+    assert.deepEqual(asks[1].recentLines, asks[0].recentLines);
+    // 引き直しの要求そのものは利用者に届かない
+    assert.deepEqual(answers, [{ category: '回答候補', target: 'キャンディ', message: '主人公の女の子。' }]);
+});
+
+test('recalls at most once per judgment and ignores a recall for a topic that is not archived', async t => {
+    t.mock.method(console, 'log', () => {});
+    const answers = [];
+    // 何度でも引き直しを求める判定（2回目も、存在しない話題も）
+    const liveChannel = realtimeMock(({ text }) => (
+        text.includes('さっきの') ? [{ line: 1, category: '引き直し', target: 't1', message: '再要求。' }, { line: 1, category: '引き直し', target: 't9', message: '別の話題。' }]
+            : text.includes('知らない話') ? [{ line: 1, category: '引き直し', target: 't9', message: 'アーカイブにない話題。' }]
+                : []
+    ));
+    const relay = new Relay({ apiKey: 'test-key', selfIdentified: true, liveChannel, summaryChannel: archivingSummaryMock(), summaryIntervalMs: 10, archiveAfterLines: 10, onAnswer: (_, item) => answers.push(item) });
+    await relay.start();
+    await archiveCandyTopic(relay);
+    relay.onLine('S1', 'さっきの話だけど');
+    await waitUntil(() => liveChannel.asks.filter(ask => ask.text.includes('さっきの')).length >= 2);
+    relay.onLine('S1', '知らない話だけど');
+    await waitUntil(() => liveChannel.asks.some(ask => ask.text.includes('知らない話')));
+    relay.onLine('S1', 'おしまい');
+    await waitUntil(() => liveChannel.asks.some(ask => ask.text.includes('おしまい')));
+    await pause(30);
+    await relay.stop();
+
+    assert.equal(liveChannel.asks.filter(ask => ask.text.includes('さっきの')).length, 2, '引き直しは1回の判定につき1回まで');
+    assert.equal(liveChannel.asks.filter(ask => ask.text.includes('知らない話')).length, 1, 'アーカイブにない話題は引き直さない');
+    assert.deepEqual(answers, []);
+});
+
+test('keeps an ordinary judgment to one request that delivers each item as soon as it streams', async t => {
+    t.mock.method(console, 'log', () => {});
+    const answers = [];
+    const asks = [];
+    let releaseAsk;
+    // 指摘を1件流したあと、応答の完了を待たせる
+    const liveChannel = {
+        async connect() {},
+        close() {},
+        async ask(text, recentLines, summaryText, onItem) {
+            asks.push({ text, summaryText });
+            onItem({ line: 1, category: '用語解説', target: `語${asks.length}`, message: '説明。' });
+            await new Promise(resolve => { releaseAsk = resolve; });
+            return [];
+        },
+    };
+    const relay = new Relay({ apiKey: 'test-key', selfIdentified: true, liveChannel, summaryChannel: archivingSummaryMock(), summaryIntervalMs: 10, onAnswer: (_, item) => answers.push(item) });
+    await relay.start();
+    relay.onLine('S1', 'キャンディキャンディのキャラの中で誰が好き？');
+    await waitUntil(() => answers.length > 0);
+    assert.equal(answers.length, 1, '応答の完了を待たずに届く');
+    await waitUntil(() => relay.state.topics.length > 0);
+    releaseAsk();
+    relay.onLine('S1', '次の話');
+    await waitUntil(() => answers.length > 1);
+    releaseAsk();
+    await relay.stop();
+
+    assert.equal(asks.length, 2, '引き直しがなければ1回の判定につき1回だけ送る');
+    assert.equal(relay.state.archived.length, 0);
+    assert.doesNotMatch(asks.at(-1).summaryText, /【アーカイブ】|【引き直した話題】/);
+});
+
+test('archives topics untouched for a set number of lines or time and restores one that returns', () => {
+    const state = new ConversationState();
+    state.applySummary({
+        ...emptySummary(),
+        topics: [
+            { id: 't1', title: '古い話題', summary: '要旨1。', status: '終了', startLine: 1, lastLine: 3 },
+            { id: 't2', title: '少し前の話題', summary: '要旨2。', status: '継続中', startLine: 4, lastLine: 30 },
+            { id: 't3', title: '今の話題', summary: '要旨3。', status: '継続中', startLine: 31 },
+        ],
+        terms: [{ term: '古い語', kind: '作品', topic: 't1', speaker: 'S1' }, { term: '今の語', kind: '人物', topic: 't3', speaker: 'S1' }],
+        questions: [{ asker: 'S1', topic: 't1', question: '古い質問？', condition: '', status: '未回答' }],
+    }, { currentLine: 45 });
+    assert.equal(state.topics.find(item => item.id === 't3').lastLine, 45, 'lastLine がなければ今も触れているとみなす');
+
+    // 行数: t1 は 42 行、t2 は 15 行触れていない。時間: t2 の最後の発言は 4 分前
+    const times = { 3: 0, 30: 0, 45: 4 * 60_000 };
+    assert.deepEqual(state.archiveStale({ currentLine: 45, afterLines: ARCHIVE_AFTER_LINES, now: 4 * 60_000, lineTime: line => times[line] ?? 4 * 60_000 }), ['t1', 't2']);
+    assert.deepEqual(state.topics.map(item => item.id), ['t3']);
+    assert.deepEqual(state.terms.map(item => item.term), ['今の語']);
+    assert.deepEqual(state.questions, []);
+    assert.deepEqual(state.archived[0], { id: 't1', title: '古い話題', summary: '要旨1。', startLine: 1, lastLine: 3, terms: ['古い語'], questions: ['古い質問？'] });
+    assert.deepEqual(state.toSummaryInput().archived, [{ id: 't1', title: '古い話題' }, { id: 't2', title: '少し前の話題' }]);
+    assert.match(state.toPromptText(), /【アーカイブ】.*\n- t1「古い話題」（#1〜#3）\n- t2「少し前の話題」（#4〜#30）$/);
+    assert.doesNotMatch(state.toPromptText({ archive: false }), /アーカイブ/);
+    const transcript = { 1: 'S1: 最初', 2: '本人: 返事', 3: 'S1: 締め' };
+    assert.equal(state.recallText('t1', line => transcript[line]), '【引き直した話題】\n- t1「古い話題」: 要旨1。\n  語: 古い語\n  質問: 古い質問？\n  元の発言:\n  [#1] S1: 最初\n  [#2] 本人: 返事\n  [#3] S1: 締め');
+    assert.equal(state.recallText('t9', () => 'x'), '');
+
+    // 話題が再び出たら同じ id で要約に戻り、アーカイブから外れる
+    state.applySummary({ ...emptySummary(), topics: [{ id: 't1', title: '古い話題', summary: '再開。', status: '継続中', startLine: 1, lastLine: 46 }] }, { currentLine: 46 });
+    assert.deepEqual(state.archived.map(item => item.id), ['t2']);
+    assert.equal(state.archiveStale({ currentLine: 46, now: 4 * 60_000, lineTime: () => 4 * 60_000 }).length, 0);
 });
 
 test('describes Gemini as active only when both realtime API keys are configured', () => {
