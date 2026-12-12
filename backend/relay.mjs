@@ -43,6 +43,7 @@ const EARLY_INTERVAL_MS = 300;       // 先行判定の最小間隔（Speechmati
 const EARLY_MAX_INFLIGHT = 3;        // 同じ文で同時に走らせる先行判定の上限（前の判定の完了を待たずに、新しく聞こえた語を判定する）
 const CANDIDATE_REPEAT_MS = 60_000;  // 同じ回答候補を、この時間内は再表示しない
 const MAX_CANDIDATES_PER_RUN = 3;    // 1つの質問に出す回答候補の上限（先行判定と確定後の判定の合計）
+const MAX_FINAL_INFLIGHT = 4;        // 確定した発言の判定を同時に走らせる上限（キュー待ち解消）
 
 function delay(ms, signal) {
     return new Promise(resolve => {
@@ -302,8 +303,16 @@ export class JsonArrayStreamParser {
         };
         const target = value('target');
         if (typeof target !== 'string') return;
+        const subcategory = value('subcategory');
         this.headSent = true;
-        onHead({ index: this.index, line: value('line'), category: value('category'), heard: value('heard'), target });
+        onHead({
+            index: this.index,
+            line: value('line'),
+            category: value('category'),
+            ...(subcategory !== undefined ? { subcategory } : {}),
+            heard: value('heard'),
+            target,
+        });
     }
 }
 
@@ -969,7 +978,7 @@ export class Relay {
         this.history = [];          // 判定済みの直近の発言（文脈として使う。RECENT_LINES 件まで）
         this.historyEntries = [];   // 話者切替時の再構築用（{ rawSpeaker, text }、RECENT_LINES 件まで）
         this.pending = [];          // まだ Gemini に送っていない発言 { speaker, text, role }
-        this.judging = [];          // 判定中（履歴にはまだ入っていない）の発言
+        this.activeBatches = [];    // 判定中のバッチ { lines, done, failed, promise }（完了順に関わらず履歴の順序を保つ）
         this.live = liveChannel ?? new RealtimeChannel(this.config);
         this.summary = summaryChannel ?? new SummaryChannel(this.config);
         this.state = new ConversationState();   // 会話の要約。判定はこの時点の内容を使い、更新を待たない
@@ -1153,13 +1162,56 @@ export class Relay {
         this.wake?.();
     }
 
+    get judging() {
+        return this.activeBatches.flatMap(batch => batch.lines);
+    }
+
+    /**
+     * 判定に添える直近の会話。判定が済んだ履歴に加え、判定中の発言（必要なら順番待ちも含む）を含める。
+     */
+    contextLines(limit, { includePending = false } = {}) {
+        const format = line => `${line.speaker}: ${line.text}`;
+        const active = this.activeBatches.filter(batch => !batch.failed).flatMap(batch => batch.lines.map(format));
+        const pending = includePending ? this.pending.map(format) : [];
+        return [...this.history, ...active, ...pending].slice(-limit);
+    }
+
     /**
      * 先行判定に添える直近の会話。判定が済んだ履歴に加え、判定中・順番待ちの確定済みの発言も含める
      * （含めないと、「知ってる？」「知ってるよ」の直後の「どんなところが好き？」で、何の話か分からなくなる）。
      */
     earlyContext() {
-        const format = line => `${line.speaker}: ${line.text}`;
-        return [...this.history, ...this.judging.map(format), ...this.pending.map(format)].slice(-this.config.earlyRecentLines);
+        return this.contextLines(this.config.earlyRecentLines, { includePending: true });
+    }
+
+    takeEarlyItems(lines) {
+        if (!this.earlyItems.length) return [];
+        const utterances = new Set(lines.map(line => line.utterance).filter(Boolean));
+        const matched = [];
+        const remaining = [];
+        for (const item of this.earlyItems) {
+            if (typeof item === 'string') {
+                matched.push(item);
+            } else if (!item.utterance || utterances.has(item.utterance)) {
+                matched.push(item.text);
+            } else {
+                remaining.push(item);
+            }
+        }
+        this.earlyItems = remaining;
+        return matched;
+    }
+
+    flushCompletedHistory() {
+        while (this.activeBatches.length && (this.activeBatches[0].done || this.activeBatches[0].failed)) {
+            const finished = this.activeBatches.shift();
+            if (finished.done && !finished.failed) {
+                this.history.push(...finished.lines.map(line => `${line.speaker}: ${line.text}`));
+                this.historyEntries.push(...finished.lines.map(line => ({ rawSpeaker: line.rawSpeaker ?? line.speaker, text: line.text })));
+            }
+        }
+        if (this.history.length > RECENT_LINES) this.history.splice(0, this.history.length - RECENT_LINES);
+        if (this.historyEntries.length > RECENT_LINES) this.historyEntries.splice(0, this.historyEntries.length - RECENT_LINES);
     }
 
     /**
@@ -1201,7 +1253,10 @@ export class Relay {
                     return;
                 }
                 const delivered = cards.onItem(item);
-                if (delivered) this.earlyItems.push(delivered);
+                if (delivered) {
+                    this.earlyItems.push({ utterance: lines[0].utterance, text: delivered });
+                    if (this.earlyItems.length > 30) this.earlyItems.splice(0, this.earlyItems.length - 30);
+                }
             }, { signal: controller.signal, partial: true, recentCandidates: this.recentCandidates(), onHead: cards.onHead }))
             .catch(error => {
                 if (!controller.signal.aborted) console.error(`[先行判定失敗] ${errorMessage(error)}`);
@@ -1230,9 +1285,12 @@ export class Relay {
         };
         const tracker = {
             onHead: (head, { release: released = false } = {}) => {
-                const category = String(head?.category ?? '').trim();
+                let category = String(head?.category ?? '').trim();
+                let subcategory = String(head?.subcategory ?? '').trim();
+                if (category === '敬語') [category, subcategory] = ['警告', '敬語'];
+                if (!(SUBCATEGORIES[category] ?? []).includes(subcategory)) subcategory = '';
                 const target = String(head?.target ?? '').trim();
-                if (!target || !EARLY_CATEGORIES.has(category) || !accept(category) || !matchesSpeaker(head, lines)) return;
+                if (!target || !FEEDBACK_CATEGORIES.includes(category) || !accept(category) || !matchesSpeaker({ ...head, category }, lines)) return;
                 // 途中結果の末尾にある語は、言いかけ（「ブラッククロー」）かもしれないので、次の文字起こしを見てから出す
                 // AI が言いかけを完全な語に補った（heard が末尾の言いかけ、target がその続き）ときは待たずに出す
                 if (!released && category === '用語解説' && endsWithWord(tail, target)) {
@@ -1242,6 +1300,7 @@ export class Relay {
                     return;
                 }
                 const key = targetKey(category, target);
+                if (category !== '回答候補' && this.deliveredTargets.has(key)) return;
                 if (this.isRedundant(category, target)) return;
                 if (category === '回答候補' && inQuestion(head, lines, target)) {
                     skipped.add(head.index);
@@ -1284,7 +1343,7 @@ export class Relay {
                 }
                 created.add(id);
                 this.pendingCards.set(key, id);
-                this.emitCard({ id, category, target, message: '', pending: true, heard: String(head.heard ?? '').trim() }, head.timing && { ...head.timing, lineText: lines[Number(head.line) - 1]?.text });
+                this.emitCard({ id, category, ...(subcategory ? { subcategory } : {}), target, message: '', pending: true, heard: String(head.heard ?? '').trim() }, head.timing && { ...head.timing, lineText: lines[Number(head.line) - 1]?.text });
             },
             onItem: item => {
                 if (item && typeof item === 'object' && skipped.has(item.index)) return null;
@@ -1527,105 +1586,116 @@ export class Relay {
         return outKey;
     }
 
+    async judgeBatch(batch, recentLines, earlier) {
+        const { lines } = batch;
+        const text = lines.map((line, index) => `[${index + 1}] ${line.speaker}: ${line.text}`).join('\n');
+        let attempt = 0;
+        let answer;
+        let delivered = false;
+        let failure;
+        let succeeded = false;
+        let cards;
+        let recallId = null;   // リアルタイム AI が引き直しを求めたアーカイブの話題（#131）
+        // 引き直しの要求は利用者に届けず、アーカイブにある話題なら最初の1件だけ受け付ける
+        const takeRecall = item => {
+            if (!isRecall(item)) return false;
+            if (!recallId && this.state.findArchived(item.target)) recallId = String(item.target).trim();
+            return true;
+        };
+        try {
+            while (attempt < MAX_SEND_ATTEMPTS && !this.stopRequested) {
+                attempt++;
+                cards = this.cardTracker(lines);
+                try {
+                    recallId = null;
+                    answer = await this.live.ask(text, recentLines, this.state.toPromptText(), item => {
+                        if (takeRecall(item)) return;
+                        delivered = true;
+                        cards.onItem(item);
+                    }, { earlier, recentCandidates: this.recentCandidates(), onHead: cards.onHead });
+                    succeeded = true;
+                    break;
+                } catch (error) {
+                    failure = error;
+                    cards.finish();
+                    if (this.stopRequested || !isRetryableError(error) || attempt >= MAX_SEND_ATTEMPTS) break;
+                    const waitMs = retryDelay(attempt);
+                    console.error(`[Gemini送信失敗] ${errorMessage(error)}。${waitMs}ms後に再試行します (${attempt + 1}/${MAX_SEND_ATTEMPTS})。`);
+                    await delay(waitMs, this.retryAbortController.signal);
+                }
+            }
+
+            if (!succeeded) {
+                batch.failed = true;
+                this.pending.unshift(...lines);
+                if (!this.stopRequested) {
+                    this.retryBlocked = true;
+                    console.error(`[Gemini送信保留] ${lines.length}件の発話を保持しました。${errorMessage(failure)}`);
+                }
+                return;
+            }
+
+            // ストリーミングで判定ごとに deliver 済みなら重複送りしない。
+            // onItem を呼ばない実装（テストのモック等）に備え、戻り値を後方互換で送る。
+            if (!delivered) {
+                for (const item of Array.isArray(answer) ? answer : [answer]) if (!takeRecall(item)) cards.onItem(item);
+            }
+            cards.finish();
+
+            // 引き直し（#131）: アーカイブした話題の元の発言を足して、もう一度だけ判定する。
+            // 1回目のカードは確定済みなので待たせない。2回目はアーカイブの見出しを外し、引き直しの要求も受け付けないので繰り返さない
+            for (let recalls = 0; recallId && recalls < MAX_RECALLS && !this.stopRequested; recalls++) {
+                const summaryText = [
+                    this.state.toPromptText({ archive: false }),
+                    this.state.recallText(recallId, line => this.transcript.get(line)?.text),
+                ].filter(Boolean).join('\n');
+                recallId = null;
+                const recallCards = this.cardTracker(lines);
+                let streamed = false;
+                try {
+                    const recalled = await this.live.ask(text, recentLines, summaryText, item => {
+                        if (isRecall(item)) return;
+                        streamed = true;
+                        recallCards.onItem(item);
+                    }, { earlier, onHead: recallCards.onHead });
+                    if (!streamed) {
+                        for (const item of Array.isArray(recalled) ? recalled : [recalled]) if (!isRecall(item)) recallCards.onItem(item);
+                    }
+                } catch (error) {
+                    // 1回目の判定は届いているため、引き直しの失敗は記録だけにする
+                    console.error(`[引き直し失敗] ${errorMessage(error)}`);
+                }
+                recallCards.finish();
+                recallId = null;
+            }
+
+            batch.done = true;
+        } finally {
+            this.flushCompletedHistory();
+            this.wake?.();
+        }
+    }
+
     async runWorker() {
         try {
             while (true) {
-                if (!this.pending.length || this.retryBlocked) {
-                    if (this.stopRequested) break;
+                const inflight = this.activeBatches.filter(batch => !batch.done && !batch.failed).length;
+                const canDispatch = !this.stopRequested && this.pending.length > 0 && !this.retryBlocked && inflight < MAX_FINAL_INFLIGHT;
+                if (!canDispatch) {
+                    if (this.stopRequested && inflight === 0) break;
                     await new Promise(resolve => { this.wake = resolve; });
                     this.wake = null;
                     continue;
                 }
 
                 const lines = this.pending.splice(0);     // 待っている間にたまった発言は、まとめて送る
-                this.judging = lines;
-                const earlier = this.earlyItems.splice(0);   // 文の途中ですでに出した指摘
-                const text = lines.map((line, index) => `[${index + 1}] ${line.speaker}: ${line.text}`).join('\n');
-                const recentLines = this.history.slice(-RECENT_LINES);
-                let attempt = 0;
-                let answer;
-                let delivered = false;
-                let failure;
-                let succeeded = false;
-                let cards;
-                let recallId = null;   // リアルタイム AI が引き直しを求めたアーカイブの話題（#131）
-                // 引き直しの要求は利用者に届けず、アーカイブにある話題なら最初の1件だけ受け付ける
-                const takeRecall = item => {
-                    if (!isRecall(item)) return false;
-                    if (!recallId && this.state.findArchived(item.target)) recallId = String(item.target).trim();
-                    return true;
-                };
-                while (attempt < MAX_SEND_ATTEMPTS && !this.stopRequested) {
-                    attempt++;
-                    cards = this.cardTracker(lines);
-                    try {
-                        recallId = null;
-                        answer = await this.live.ask(text, recentLines, this.state.toPromptText(), item => {
-                            if (takeRecall(item)) return;
-                            delivered = true;
-                            cards.onItem(item);
-                        }, { earlier, recentCandidates: this.recentCandidates(), onHead: cards.onHead });
-                        succeeded = true;
-                        break;
-                    } catch (error) {
-                        failure = error;
-                        cards.finish();
-                        if (this.stopRequested || !isRetryableError(error) || attempt >= MAX_SEND_ATTEMPTS) break;
-                        const waitMs = retryDelay(attempt);
-                        console.error(`[Gemini送信失敗] ${errorMessage(error)}。${waitMs}ms後に再試行します (${attempt + 1}/${MAX_SEND_ATTEMPTS})。`);
-                        await delay(waitMs, this.retryAbortController.signal);
-                    }
-                }
-
-                if (!succeeded) {
-                    this.judging = [];
-                    this.pending.unshift(...lines);
-                    if (this.stopRequested) break;
-                    this.retryBlocked = true;
-                    console.error(`[Gemini送信保留] ${lines.length}件の発話を保持しました。${errorMessage(failure)}`);
-                    continue;
-                }
-
-                // ストリーミングで判定ごとに deliver 済みなら重複送りしない。
-                // onItem を呼ばない実装（テストのモック等）に備え、戻り値を後方互換で送る。
-                if (!delivered) {
-                    for (const item of Array.isArray(answer) ? answer : [answer]) if (!takeRecall(item)) cards.onItem(item);
-                }
-                cards.finish();
-
-                // 引き直し（#131）: アーカイブした話題の元の発言を足して、もう一度だけ判定する。
-                // 1回目のカードは確定済みなので待たせない。2回目はアーカイブの見出しを外し、引き直しの要求も受け付けないので繰り返さない
-                for (let recalls = 0; recallId && recalls < MAX_RECALLS && !this.stopRequested; recalls++) {
-                    const summaryText = [
-                        this.state.toPromptText({ archive: false }),
-                        this.state.recallText(recallId, line => this.transcript.get(line)?.text),
-                    ].filter(Boolean).join('\n');
-                    recallId = null;
-                    const recallCards = this.cardTracker(lines);
-                    let streamed = false;
-                    try {
-                        const recalled = await this.live.ask(text, recentLines, summaryText, item => {
-                            if (isRecall(item)) return;
-                            streamed = true;
-                            recallCards.onItem(item);
-                        }, { earlier, onHead: recallCards.onHead });
-                        if (!streamed) {
-                            for (const item of Array.isArray(recalled) ? recalled : [recalled]) if (!isRecall(item)) recallCards.onItem(item);
-                        }
-                    } catch (error) {
-                        // 1回目の判定は届いているため、引き直しの失敗は記録だけにする
-                        console.error(`[引き直し失敗] ${errorMessage(error)}`);
-                    }
-                    recallCards.finish();
-                    recallId = null;
-                }
-
-                this.history.push(...lines.map(line => `${line.speaker}: ${line.text}`));
-                this.historyEntries.push(...lines.map(line => ({ rawSpeaker: line.rawSpeaker ?? line.speaker, text: line.text })));
-                this.judging = [];
-                if (this.history.length > RECENT_LINES) this.history.splice(0, this.history.length - RECENT_LINES);
-                if (this.historyEntries.length > RECENT_LINES) this.historyEntries.splice(0, this.historyEntries.length - RECENT_LINES);
+                const recentLines = this.contextLines(RECENT_LINES);
+                const earlier = this.takeEarlyItems(lines);   // 文の途中ですでに出した指摘
+                const batch = { lines, done: false, failed: false, promise: null };
+                this.activeBatches.push(batch);
+                batch.promise = this.judgeBatch(batch, recentLines, earlier);
             }
+            await Promise.all(this.activeBatches.map(batch => batch.promise));
         } finally {
             this.stopped = true;
             this.accepting = false;
