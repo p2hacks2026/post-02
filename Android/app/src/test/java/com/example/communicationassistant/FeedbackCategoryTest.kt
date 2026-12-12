@@ -150,6 +150,27 @@ class FeedbackCategoryTest {
     }
 
     @Test
+    fun parsesDelicacySubcategoryAndQuotesTarget() {
+        val result = SessionClient().parseResult(
+            JSONObject(
+                """
+                {"id":"s","status":"recording","receivedSeconds":1,"analyzedSeconds":1,"speakers":[],
+                 "feedbackItems":[
+                   {"category":"警告","subcategory":"デリカシー不足","target":"メイク濃い","message":"外見への否定的な指摘は控えましょう。"}
+                 ]}
+                """.trimIndent(),
+            ),
+        )
+        val item = result.feedbackEntries().single()
+        assertEquals("警告・デリカシー不足", item.heading)
+        assertEquals("「メイク濃い」：外見への否定的な指摘は控えましょう。", item.displayText())
+
+        val off = NotificationSettings().with(FeedbackCategory.Warning, SUBCATEGORY_DELICACY, false)
+        assertFalse(off.allows(item))
+        assertTrue(off.with(FeedbackCategory.Warning, SUBCATEGORY_DELICACY, true).allows(item))
+    }
+
+    @Test
     fun migratesLegacyNotificationGroupsToCategories() {
         val legacy = mapOf(
             "notifications" to true,

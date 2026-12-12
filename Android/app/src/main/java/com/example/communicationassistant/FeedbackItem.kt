@@ -22,7 +22,7 @@ internal enum class FeedbackCategory(
     Warning(
         "警告",
         FeedbackTone.Caution,
-        setOf("敬語", "自慢", "愚痴", "軽い下ネタ", "興味がなさそうな話題", "質問なし", "沈黙", "一人語り", SUBCATEGORY_BALANCE),
+        setOf("敬語", "自慢", "愚痴", "軽い下ネタ", SUBCATEGORY_DELICACY, "興味がなさそうな話題", "質問なし", "沈黙", "一人語り", SUBCATEGORY_BALANCE),
     ),
     ;
 
@@ -30,6 +30,7 @@ internal enum class FeedbackCategory(
 }
 
 internal const val SUBCATEGORY_HONORIFIC = "敬語"
+internal const val SUBCATEGORY_DELICACY = "デリカシー不足"
 internal const val SUBCATEGORY_BALANCE = "発話の偏り"
 
 /**
@@ -55,7 +56,10 @@ internal data class FeedbackItem(
         get() = category?.let { c -> listOfNotNull(c.label, subcategory).joinToString("・") } ?: FeedbackCategory.Warning.label
 
     /** 対象が本人の発言の抜粋のとき引用符を付ける。用語解説・回答候補は語や候補そのものなので付けない。 */
-    private val quotesTarget get() = category == FeedbackCategory.Slip || subcategory == SUBCATEGORY_HONORIFIC
+    private val quotesTarget
+        get() = category == FeedbackCategory.Slip ||
+            subcategory == SUBCATEGORY_HONORIFIC ||
+            subcategory == SUBCATEGORY_DELICACY
 
     /** カードの「[対象]: message」のうち対象部分。発言は「」で囲む。 */
     val targetLabel: String?

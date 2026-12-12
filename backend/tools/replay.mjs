@@ -65,7 +65,7 @@ for (let run = 1; run <= repeat; run++) {
             if (!card.pending) entry.done = now;
             entry.target = card.target;
             log('card', { ...card });
-            console.log(`  ${card.pending ? '…' : '★'} ${card.category}：${card.target ?? ''}${card.pending ? '' : ` — ${card.message}`}`);
+            console.log(`  ${card.pending ? '…' : '★'} ${card.category}${card.subcategory ? `（${card.subcategory}）` : ''}：${card.target ?? ''}${card.pending ? '' : ` — ${card.message}`}`);
         },
     });
     await relay.start();
