@@ -5,6 +5,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -12,6 +13,9 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.height
+import androidx.compose.ui.unit.width
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -233,5 +237,38 @@ class ConversationScreenTest {
         compose.onNodeWithText("発話の偏り", substring = true).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("話者1：確定した発話", substring = true).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("自分：途中の発話", substring = true).performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun recordButtonUsesCompactFigmaSize() {
+        val session = mutableStateOf(SessionUiState(phase = Phase.Idle))
+        compose.setContent {
+            ConversationScreen(
+                state = session.value,
+                start = {},
+                stop = {},
+            )
+        }
+
+        val homeBounds = compose.onNodeWithContentDescription("会話開始").getUnclippedBoundsInRoot()
+        assertTrue("Expected home button width <= 274.5.dp, got ${homeBounds.width}", homeBounds.width <= 274.5.dp)
+        assertTrue(
+            "Expected home button height in 92.dp..95.dp, got ${homeBounds.height}",
+            homeBounds.height in 92.dp..95.dp,
+        )
+
+        compose.runOnIdle {
+            session.value = SessionUiState(phase = Phase.Recording)
+        }
+
+        val recordingBounds = compose.onNodeWithContentDescription("会話中").getUnclippedBoundsInRoot()
+        assertTrue(
+            "Expected recording button width <= 274.5.dp, got ${recordingBounds.width}",
+            recordingBounds.width <= 274.5.dp,
+        )
+        assertTrue(
+            "Expected recording button height in 92.dp..95.dp, got ${recordingBounds.height}",
+            recordingBounds.height in 92.dp..95.dp,
+        )
     }
 }

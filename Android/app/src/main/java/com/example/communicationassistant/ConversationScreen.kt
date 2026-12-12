@@ -93,6 +93,10 @@ internal const val PressedScale = 0.95f
 private const val JellyDamping = 0.28f
 private const val JellySpreadX = 1.04f
 private const val JellySquashY = 0.92f
+// Figma Component 1 (73:230) / Component 2 (155:21): 412dp 画面上に 274×93dp で中央配置。
+private val RecordButtonMaxWidth = 274.dp
+private val RecordButtonMinHeight = 93.dp
+private val RecordButtonTopPadding = 55.dp
 internal val PanelShape = RoundedCornerShape(20.dp)
 private val EndingSheetShape = RoundedCornerShape(topStart = 40.dp, topEnd = 40.dp)
 private val ConversationDate = DateTimeFormatter.ofPattern("yyyy / MM / dd  HH:mm", Locale.ROOT)
@@ -200,7 +204,7 @@ internal fun ConversationScreen(
                     ConversationPage.Home -> Box(Modifier.fillMaxSize()) {
                         Column(
                             Modifier.widthIn(max = 520.dp).fillMaxSize()
-                                .align(Alignment.TopCenter).padding(top = 38.dp),
+                                .align(Alignment.TopCenter).padding(top = RecordButtonTopPadding),
                         ) {
                             val title = when (state.phase) {
                                 Phase.Connecting -> "接続中"
@@ -215,14 +219,15 @@ internal fun ConversationScreen(
                                 enabled = state.phase != Phase.Finishing,
                                 active = active,
                                 showStartSymbol = !active,
-                                modifier = Modifier.padding(horizontal = 14.dp),
+                                modifier = Modifier.align(Alignment.CenterHorizontally)
+                                    .padding(horizontal = 24.dp).widthIn(max = RecordButtonMaxWidth),
                             )
                             Column(
                                 Modifier.fillMaxWidth().weight(1f).persistentVerticalScroll(homeScroll, endInset = 19.dp)
                                     .padding(horizontal = 39.dp),
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                Spacer(Modifier.height(28.dp))
+                                Spacer(Modifier.height(45.dp))
                                 if (active && state.enrolling) {
                                     Text("静かな場所で一人で約20秒話してください。")
                                 } else if (!active) {
@@ -381,7 +386,7 @@ internal fun ConversationButton(
     val backdrop = rememberCanvasBackdrop { drawRect(body) }
 
     Box(
-        modifier = modifier.fillMaxWidth().heightIn(min = 127.dp)
+        modifier = modifier.fillMaxWidth().heightIn(min = RecordButtonMinHeight)
             .graphicsLayer { scaleX = squashX; scaleY = squashY },
         contentAlignment = Alignment.Center,
     ) {
@@ -417,22 +422,22 @@ internal fun ConversationButton(
         )
         CompositionLocalProvider(LocalContentColor provides content) {
             Column(
-                Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+                Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+                verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
             ) {
                 when {
-                    showStartSymbol -> Canvas(Modifier.size(width = 46.dp, height = 52.dp)) {
+                    showStartSymbol -> Canvas(Modifier.size(width = 35.dp, height = 41.dp)) {
                         val triangle = Path().apply {
                             moveTo(0f, 0f); lineTo(size.width, size.height / 2f); lineTo(0f, size.height); close()
                         }
                         drawPath(triangle, AppPalette.Peach)
                     }
                     elapsed != null -> {
-                        Box(Modifier.size(50.dp).background(AppPalette.Coral))
+                        Box(Modifier.size(47.dp).background(AppPalette.Coral))
                         Text(elapsed, fontSize = 16.sp, lineHeight = 20.sp, fontFamily = DisplayFont)
                     }
-                    else -> Text(title, fontSize = 31.sp, lineHeight = 38.sp)
+                    else -> Text(title, fontSize = 26.sp, lineHeight = 32.sp)
                 }
                 hint?.let { Text(it, fontSize = 13.sp, lineHeight = 16.sp) }
             }
@@ -460,7 +465,7 @@ private fun RecordingScreen(state: SessionUiState, onStop: () -> Unit) {
 
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
-            Modifier.widthIn(max = 520.dp).fillMaxSize().padding(top = 38.dp),
+            Modifier.widthIn(max = 520.dp).fillMaxSize().padding(top = RecordButtonTopPadding),
         ) {
             ConversationButton(
                 title = phaseText,
@@ -469,7 +474,8 @@ private fun RecordingScreen(state: SessionUiState, onStop: () -> Unit) {
                 enabled = canStop,
                 active = true,
                 elapsed = if (state.phase == Phase.Recording) elapsed ?: "0:00" else null,
-                modifier = Modifier.padding(horizontal = 20.dp),
+                modifier = Modifier.align(Alignment.CenterHorizontally)
+                    .padding(horizontal = 24.dp).widthIn(max = RecordButtonMaxWidth),
             )
             Column(
                 Modifier.weight(1f).fillMaxWidth().persistentVerticalScroll(rememberScrollState(), endInset = 19.dp)
