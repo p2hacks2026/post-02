@@ -32,7 +32,7 @@ internal class WatchFeedbackPublisher(context: Context) {
         notificationSettings: NotificationSettings = NotificationSettings(),
     ) {
         val discrimination = result?.feedbackEntries()
-            ?.lastOrNull { it.category?.isAlert == true && notificationSettings.allows(it) }
+            ?.lastOrNull { !it.pending && it.category?.isAlert == true && notificationSettings.allows(it) }
         val balance = result?.warning?.detail()
             ?.takeIf { notificationSettings.allows(FeedbackItem(FeedbackCategory.Balance, it)) }
         val feedback = WatchFeedback(

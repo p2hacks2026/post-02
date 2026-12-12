@@ -55,11 +55,8 @@ internal fun glassHudContent(state: SessionUiState): GlassHudContent {
     } else {
         null
     }
-    val lines = buildList {
-        result?.segments?.forEach { add("${speakerName(it.speaker)}：${it.text}") }
-        result?.partialTranscript?.let { add(if (result.partialIsSelf) "自分：$it" else it) }
-    }.takeLast(TRANSCRIPT_LINES).map { it.takeLast(TRANSCRIPT_LINE_CHARS) }
-    val latest = state.liveFeedback.lastOrNull { it.category != FeedbackCategory.Balance }
+    val lines = transcriptLines(result).takeLast(TRANSCRIPT_LINES).map { it.takeLast(TRANSCRIPT_LINE_CHARS) }
+    val latest = state.liveFeedback.lastOrNull { !it.pending && it.category != FeedbackCategory.Balance }
     val category = latest?.category
     return GlassHudContent(
         status = status,
