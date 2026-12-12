@@ -104,6 +104,7 @@ const SYSTEM_PROMPT = `会話の文字起こしを読み、「今回の発言」
 ■ 文字起こしの誤り（用語解説・回答候補）
 発言は音声認識の文字起こしで、固有名詞や専門用語は別の語に誤って表記されることがある（例: ポケモンの話題で「スコヴィル」→「スコヴィラン」）。
 - 話題、会話の要約の【語】、ここまでの会話、音の近さから、実在する別の語の聞き間違いだと確信できるときだけ、target と message を正しい語として出す。
+- 曲名などの作品名は、正式な表記を確実に知っている場合だけ直し、知らなければ発言中の表記のままにする（例:「百年経ったら」を「100年たったら」に書き換えない）。直した語は、いまの話題に合う語にする（フリーレンの話題の「総送」を「総選挙」にしない）。
 - 1〜2文字だけ違うカタカナ（例: ペトロールズの話題の「ペトロールス」）や、同音の漢字（「夜しか」→ヨルシカ）も、話題から確信できれば直す。直さないまま、正しい語の説明を書かない。
 - 確信できない場合、複数の語が候補になる場合、聞こえた語がそれ自体で意味の通る語の場合は、直さず発言中の表記のままにする。
 - 直したときは heard に発言中の実際の表記を書く。message や target には「訂正」「聞き間違い」などの注記を書かない。
@@ -301,11 +302,35 @@ function speakerLabel(speaker) {
     return speaker === UNKNOWN_SPEAKER ? '不明' : speaker;
 }
 
+// 答えを求める語（疑問詞や、好み・選択を促す言い方）。これを含まない相手の行には回答候補を出さない
+const INVITE_PATTERN = /何|なに|なん|どこ|どれ|どの|どっち|どちら|どう|どんな|誰|だれ|いつ|なぜ|いくつ|好き|おすすめ|教えて|だっけ|わかる|分かる|選べない|知りたい/;
+// はい／いいえで答える確認（「行ったことある？」「知ってる？」）。疑問詞がなければ回答候補は出さない
+const YES_NO_PATTERN = /(ある|あります|ない|ないの|見た|聞いた|行った|やった|知ってる|知ってます|知っている)[？?]\s*$/;
+// 返事を候補にしない（「知ってる？」への「知っている」など）
+const REPLY_TARGET_PATTERN = /^(知ってる|知っている|知ってます|知らない|ある|あります|ない|ないです|はい|いいえ|うん|行った|行ってない|やった|やってない)$/;
+
+/**
+ * 回答候補を出してよい行か。相手の行は、疑問詞や好み・選択を促す言い方を含むときだけ
+ * （話題を出しただけの「ギターの人が」や、はい／いいえの確認「京都って行ったことある」には出さない）。
+ * 本人の行は、思い出せずに詰まっているときだけ。
+ */
+function invitesAnswer(line) {
+    const text = String(line?.text ?? '');
+    if (line?.role === 'self') return RECALL_PATTERN.test(text);
+    const asks = INVITE_PATTERN.test(text) || (/[？?]/.test(text) && !YES_NO_PATTERN.test(text));
+    if (line?.role === 'any') return asks || RECALL_PATTERN.test(text);
+    return asks;
+}
+
 /** 指摘の line が今回の発言を指し、その行の話者が判定項目の対象と一致するか。 */
 function matchesSpeaker(raw, lines) {
     const line = lines[Number(raw?.line) - 1];
     if (!Number.isInteger(Number(raw?.line)) || !line) return false;
     const category = String(raw?.category ?? '').trim();
+    if (category === '回答候補') {
+        if (REPLY_TARGET_PATTERN.test(normalizeTerm(raw?.target).replace(/[。、！？!?]/g, ''))) return false;
+        if (!invitesAnswer(line)) return false;
+    }
     if (line.role === 'any') return true;
     // 本人の行の回答候補は、思い出せずに詰まっている発言のときだけ
     if (category === '回答候補' && line.role === 'self') return RECALL_PATTERN.test(String(line.text ?? ''));

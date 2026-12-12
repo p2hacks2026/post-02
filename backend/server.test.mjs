@@ -168,7 +168,8 @@ test('delivers feedback only for the speakers each category targets', async t =>
     const identified = await run(true);
     assert.equal(identified.prompt, '[1] S1: RAG も知らないの？頭悪いね\n[2] 本人: 田中さんが参られたんですね\n[3] 不明: うるさい');
     assert.deepEqual(identified.categories, ['用語解説:RAG', '敬語:参られた']);
-    assert.deepEqual((await run(false)).categories, ['用語解説:RAG', '失言:頭悪いね', '敬語:参られた', '回答候補:ルフィ', '失言:うるさい']);
+    // 回答候補は、答えを求める言い方を含む行だけ（「田中さんが参られたんですね」には出さない）
+    assert.deepEqual((await run(false)).categories, ['用語解説:RAG', '失言:頭悪いね', '敬語:参られた', '失言:うるさい']);
 });
 
 test('keeps line from the Gemini stream so speaker filtering works end to end', async t => {
@@ -1059,7 +1060,7 @@ test('skips terms the user said first, paraphrases of explained terms, and repea
     const liveChannel = streamingLiveChannel(async text => text.includes('本人') ? [] : responses.shift() ?? []);
     const relay = new Relay({ apiKey: 'test-key', selfIdentified: true, liveChannel, onAnswer: (_, item) => shown.push(`${item.category}:${item.target}`) });
     await relay.start();
-    for (const [speaker, text] of [['S1', '一'], ['本人', '量子コンピュータの記事を読んでる'], ['S1', '二'], ['S1', '三'], ['S1', '四']]) {
+    for (const [speaker, text] of [['S1', '一'], ['本人', '量子コンピュータの記事を読んでる'], ['S1', '二'], ['S1', '誰が好き？三'], ['S1', '誰が好き？四']]) {
         relay.onLine(speaker, text);
         await waitUntil(() => relay.pending.length === 0 && liveChannel.calls.length > 0);
         await pause(80);
@@ -1186,4 +1187,35 @@ test('shows answer candidates on the user own line only while the user is stuck 
     await pause(20);
     await relay.stop();
     assert.deepEqual(answers, ['季節は次々死んでいく']);
+});
+
+test('gives answer candidates only on lines that ask for an answer, and never offers a bare reply', async t => {
+    t.mock.method(console, 'log', () => {});
+    const answers = [];
+    const liveChannel = {
+        async connect() {},
+        async ask(text, recent, summary, onItem) {
+            text.split('\n').forEach((_, index) => {
+                onItem({ line: index + 1, category: '回答候補', target: `候補${index + 1}`, message: '理由。' });
+            });
+            onItem({ line: 5, category: '回答候補', target: '知っている', message: '返事。' });
+            return [];
+        },
+        close() {},
+    };
+    const relay = new Relay({ apiKey: 'test-key', liveChannel, selfIdentified: true, onAnswer: (_, item) => answers.push(item.target) });
+    await relay.start();
+    relay.pending.push(
+        { speaker: 'S1', text: 'ギターの人がかっこいいんだよね', role: 'other' },     // 話題を出しただけ
+        { speaker: 'S1', text: '京都って行ったことある', role: 'other' },             // はい／いいえの確認
+        { speaker: 'S1', text: 'スプラトゥーンってやったことある？', role: 'other' }, // はい／いいえの確認
+        { speaker: 'S1', text: '一番好きな曲は選べないんだけど', role: 'other' },     // 好みを促す
+        { speaker: 'S1', text: 'どこがよかった', role: 'other' },                     // 疑問詞（「？」なし）
+        { speaker: 'S1', text: '女の子のキャラの中だと？', role: 'other' },           // 省略された質問
+    );
+    relay.wake?.();
+    await waitUntil(() => answers.length >= 3);
+    await pause(20);
+    await relay.stop();
+    assert.deepEqual(answers, ['候補4', '候補5', '候補6']);
 });
