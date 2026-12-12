@@ -956,9 +956,10 @@ export class Relay {
      * その他 apiKey / outputUrl / model / summaryModel / apiVersion / summaryIntervalMs / archiveAfterLines / archiveAfterMs で .env や既定値を上書きできる。
      * selfIdentified は本人の声が登録済みかを示す。liveChannel / summaryChannel はテスト用の差し替え口。
      */
-    constructor({ onAnswer, onCard, onTiming, liveChannel, summaryChannel, prefetchChannel, ...overrides } = {}) {
+    constructor({ onAnswer, onCard, onTiming, onSummary, liveChannel, summaryChannel, prefetchChannel, ...overrides } = {}) {
         this.config = readConfig(overrides);
         this.onAnswer = onAnswer ?? (answer => sendToApi(answer, this.config.outputUrl));
+        this.onSummary = onSummary;   // 要約 AI が生成した要約をクライアントへ送る（JSON文字列。Android の SessionResult.summary に合わせる）
         this.onTiming = onTiming;   // カードが最初に出たときの判定の内訳 (id, { askStart, first, partial })。測定ツール用
         this.onCard = onCard;       // カードの追加・更新・削除（{ id, category, target, message, pending } / { id, removed: true }）
         // 判定 AI を差し替えた（テストなど）ときは、先読みも明示されたときだけ使う
@@ -1073,6 +1074,8 @@ export class Relay {
                 });
                 this.summaryCount++;
                 this.updatePrefetch();
+                // 要約 AI の出力をクライアントへ送信（Android の SessionResult.summary として文字列で渡す）
+                this.onSummary?.(JSON.stringify(this.state));
             } catch (error) {
                 if (signal.aborted) return;
                 // 失敗した発言は次回に回す。失敗が続いても保持する量は上限までにする

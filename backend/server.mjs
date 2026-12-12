@@ -363,6 +363,11 @@ export function createBackend({
                         }
                         session.aiAnswer = item;   // 直近の検出も aiAnswer に残す（後方互換）
                     },
+                    // 要約 AI の出力をセッション状態に保存。readState() の ...session.analysis で Android に送られる
+                    onSummary(summaryJson) {
+                        session.analysis = session.analysis || {};
+                        session.analysis.summary = summaryJson;
+                    },
                     // 保留中カードの先出しと、同じ id での更新・削除（SSE ですぐ通知する）
                     onCard(card) {
                         if (!card?.id) return;
