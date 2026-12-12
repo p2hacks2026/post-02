@@ -1171,6 +1171,12 @@ private fun ConversationFeedback(feedback: List<FeedbackItem>, waiting: Boolean)
     }
 }
 
+internal fun feedbackCardIconRes(tone: FeedbackTone?): Int? = when (tone) {
+    FeedbackTone.Alert -> R.drawable.ic_feedback_alert
+    FeedbackTone.Info -> null
+    FeedbackTone.Caution, null -> R.drawable.ic_feedback_warning
+}
+
 @Composable
 internal fun FeedbackCard(item: FeedbackItem) {
     val category = item.category
@@ -1190,6 +1196,7 @@ internal fun FeedbackCard(item: FeedbackItem) {
         FeedbackTone.Info -> null
         else -> BorderStroke(1.dp, AppPalette.Wine)
     }
+    val iconRes = feedbackCardIconRes(category?.tone)
     Surface(
         modifier = Modifier.fillMaxWidth().heightIn(min = 88.dp)
             .semantics { liveRegion = LiveRegionMode.Polite },
@@ -1199,35 +1206,71 @@ internal fun FeedbackCard(item: FeedbackItem) {
         border = outline,
         shadowElevation = 4.dp,
     ) {
-        Box(Modifier.padding(horizontal = 24.dp, vertical = 8.dp)) {
-            Text(
-                item.heading,
-                Modifier.align(Alignment.TopStart),
-                fontSize = 12.sp,
-                lineHeight = 16.sp,
-                fontFamily = LabelFont,
-            )
-            // #112: 用語解説・回答候補は「対象：説明」、失言・敬語は「「発言」：説明」の形で示す。
-            val target = item.targetLabel
-            if (item.pending) {
-                PendingFeedbackBody(target, Modifier.align(Alignment.CenterStart).padding(top = 16.dp))
-            } else {
+        if (iconRes != null) {
+            Column(
+                Modifier.fillMaxWidth().padding(start = 14.dp, end = 20.dp, top = 6.dp, bottom = 12.dp),
+            ) {
                 Text(
-                    buildAnnotatedString {
-                        if (target != null) {
-                            withStyle(SpanStyle(fontSize = 19.sp)) { append(target) }
-                            append(if (item.message.contains('\n')) "：\n" else "：")
-                        }
-                        append(item.message)
-                    },
-                    Modifier.align(Alignment.CenterStart).padding(top = 16.dp),
-                    fontFamily = if (alert) FontFamily.Serif else DisplayFont,
-                    fontSize = if (target != null) 16.sp else 19.sp,
-                    lineHeight = 24.sp,
-                    fontWeight = if (alert) FontWeight.ExtraBold else FontWeight.Normal,
+                    item.heading,
+                    Modifier.padding(start = 10.dp),
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    fontFamily = LabelFont,
                 )
+                Spacer(Modifier.height(2.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    val iconSize = if (alert) Modifier.size(width = 48.dp, height = 44.dp) else Modifier.size(45.dp)
+                    val iconTag = if (alert) "feedbackIconAlert" else "feedbackIconWarning"
+                    Box(Modifier.size(width = 48.dp, height = 45.dp), contentAlignment = Alignment.Center) {
+                        Image(
+                            painterResource(iconRes),
+                            contentDescription = null,
+                            modifier = iconSize.testTag(iconTag),
+                        )
+                    }
+                    FeedbackCardBody(item, alert, Modifier.weight(1f))
+                }
+            }
+        } else {
+            Box(Modifier.padding(horizontal = 24.dp, vertical = 8.dp)) {
+                Text(
+                    item.heading,
+                    Modifier.align(Alignment.TopStart),
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    fontFamily = LabelFont,
+                )
+                FeedbackCardBody(item, alert = false, Modifier.align(Alignment.CenterStart).padding(top = 16.dp))
             }
         }
+    }
+}
+
+@Composable
+private fun FeedbackCardBody(item: FeedbackItem, alert: Boolean, modifier: Modifier = Modifier) {
+    // #112: 用語解説・回答候補は「対象：説明」、失言・敬語は「「発言」：説明」の形で示す。
+    val target = item.targetLabel
+    if (item.pending) {
+        PendingFeedbackBody(target, modifier)
+    } else {
+        Text(
+            buildAnnotatedString {
+                if (target != null) {
+                    withStyle(SpanStyle(fontSize = 19.sp)) { append(target) }
+                    append(if (item.message.contains('\n')) "：\n" else "：")
+                }
+                append(item.message)
+            },
+            modifier = modifier,
+            fontFamily = if (alert) FontFamily.Serif else DisplayFont,
+            fontSize = if (target != null) 16.sp else 19.sp,
+            lineHeight = 24.sp,
+            fontWeight = if (alert) FontWeight.ExtraBold else FontWeight.Normal,
+        )
     }
 }
 

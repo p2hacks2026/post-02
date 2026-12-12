@@ -1,11 +1,14 @@
 package com.example.communicationassistant
 
+import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -270,5 +273,22 @@ class ConversationScreenTest {
             "Expected recording button height in 92.dp..95.dp, got ${recordingBounds.height}",
             recordingBounds.height in 92.dp..95.dp,
         )
+    }
+
+    @Test
+    fun feedbackCardsShowExclamationIconsForSlipAndWarningOnly() {
+        compose.setContent {
+            Column {
+                FeedbackCard(FeedbackItem(FeedbackCategory.Slip, "相手を見下す発言です。", "馬鹿だからわかんないか"))
+                FeedbackCard(FeedbackItem(FeedbackCategory.Warning, "しゃべりすぎです"))
+                FeedbackCard(FeedbackItem(FeedbackCategory.Glossary, "TBSのドラマです。", "VIVANT"))
+                FeedbackCard(FeedbackItem(FeedbackCategory.AnswerHint, "好きな作品を答えると話が続きます。"))
+            }
+        }
+
+        compose.onNodeWithTag("feedbackIconAlert").assertIsDisplayed()
+        compose.onNodeWithTag("feedbackIconWarning").assertIsDisplayed()
+        compose.onAllNodesWithTag("feedbackIconAlert").assertCountEquals(1)
+        compose.onAllNodesWithTag("feedbackIconWarning").assertCountEquals(1)
     }
 }
