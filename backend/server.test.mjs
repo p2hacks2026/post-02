@@ -1298,7 +1298,7 @@ test('gives a partial judgment the confirmed lines that are still being judged o
 });
 
 test('uses a shorter instruction without the 失言 and 警告 rules for partial judgments', () => {
-    assert.doesNotMatch(EARLY_SYSTEM_PROMPT, /■ 失言|■ 警告|- 失言・警告: /);
+    assert.doesNotMatch(EARLY_SYSTEM_PROMPT, /■ 失言|■ 警告|- 失言・警告: |デリカシー不足/);
     assert.match(EARLY_SYSTEM_PROMPT, /■ 用語解説/);
     assert.match(EARLY_SYSTEM_PROMPT, /■ 回答候補/);
     assert.match(EARLY_SYSTEM_PROMPT, /【途中の発言】/);
@@ -1309,6 +1309,8 @@ test('emits 警告 with a valid subcategory and reads the legacy 敬語 category
     const delivered = [];
     const relay = new Relay({ apiKey: 'x', selfIdentified: true, onAnswer: (_text, structured) => delivered.push(structured) });
     relay.deliver({ line: 1, category: '警告', subcategory: '自慢', target: '年収', message: '相手の話にも触れてみては。' }, [{ role: 'self' }]);
+    relay.deliver({ line: 1, category: '警告', subcategory: 'デリカシー不足', target: 'メイク濃い', message: '外見への否定的な指摘は避けた方が無難です。' }, [{ role: 'self' }]);
+    relay.deliver({ line: 1, category: '警告', subcategory: 'デリカシー不足', target: 'メイク濃い', message: '相手の発言には出さない。' }, [{ role: 'other' }]);
     relay.deliver({ line: 1, category: '警告', subcategory: 'でたらめ', target: '話題A', message: '話題を変えてみては。' }, [{ role: 'self' }]);
     relay.deliver({ line: 1, category: '敬語', target: '参られた', message: '「いらっしゃった」が適切。' }, [{ role: 'self' }]);
     relay.deliver({ line: 1, category: '失言', subcategory: '暴言', target: '死ね', message: '言い換えましょう。' }, [{ role: 'self' }]);
@@ -1316,6 +1318,7 @@ test('emits 警告 with a valid subcategory and reads the legacy 敬語 category
     await pause(10);
     assert.deepEqual(delivered, [
         { category: '警告', subcategory: '自慢', target: '年収', message: '相手の話にも触れてみては。' },
+        { category: '警告', subcategory: 'デリカシー不足', target: 'メイク濃い', message: '外見への否定的な指摘は避けた方が無難です。' },
         { category: '警告', target: '話題A', message: '話題を変えてみては。' },
         { category: '警告', subcategory: '敬語', target: '参られた', message: '「いらっしゃった」が適切。' },
         { category: '失言', subcategory: '暴言', target: '死ね', message: '言い換えましょう。' },
