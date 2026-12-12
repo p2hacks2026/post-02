@@ -35,17 +35,14 @@ const MAX_RETRY_DELAY_MS = 30_000;
 const MAX_SEND_ATTEMPTS = 3;
 // 文の途中（Speechmatics の暫定結果）で先行判定する条件。対象は用語解説と回答候補だけ
 const EARLY_CATEGORIES = new Set(['用語解説', '回答候補']);
-const EARLY_MIN_CHARS = 6;           // これより短い途中結果は判定しない
+const EARLY_MIN_CHARS = 4;           // これより短い途中結果は判定しない（「曲好きとか」のような短い問いかけも拾う）
+// 本人が思い出せずに詰まっている発言。本人の行でも回答候補（言おうとしているものの候補）を出す
+const RECALL_PATTERN = /なんだろう|なんだっけ|何だっけ|出てこない|思い出せない|えーっと|あれなんて|なんて言うんだ/;
 const EARLY_MIN_GROWTH = 3;          // 前回の判定から、これだけ文字が増えたら再判定する
 const EARLY_INTERVAL_MS = 300;       // 先行判定の最小間隔（Speechmatics の途中結果と同じくらい）
 const EARLY_MAX_INFLIGHT = 3;        // 同じ文で同時に走らせる先行判定の上限（前の判定の完了を待たずに、新しく聞こえた語を判定する）
 const CANDIDATE_REPEAT_MS = 60_000;  // 同じ回答候補を、この時間内は再表示しない
 const MAX_CANDIDATES_PER_RUN = 3;    // 1つの質問に出す回答候補の上限（先行判定と確定後の判定の合計）
-// 解説の先読み（話題から、これから出そうな語の解説を用意しておく）
-const PREFETCH_MAX_TERMS = 8;        // 1回の先読みで用意する語の上限
-const PREFETCH_CACHE_LIMIT = 40;     // 先読みした解説を保持する上限
-const PREFETCH_EVERY_SUMMARIES = 3;  // 話題が変わらなくても、要約この回数ごとに先読みし直す
-const PREFETCH_MIN_TERM_CHARS = 2;   // これより短い語は、発言との照合に使わない（英数字だけの語は3文字以上）
 
 function delay(ms, signal) {
     return new Promise(resolve => {
@@ -104,27 +101,40 @@ const SYSTEM_PROMPT = `会話の文字起こしを読み、「今回の発言」
 - target: 語は、文字起こしの誤りと思われる場合だけ正しい表記に直し、それ以外は発言中の表記のまま（下記「文字起こしの誤り」）。話題は、その話題を端的に表すタイトルを生成する。message: 意味、何者か、何の作品か、話題なら何が起きていて何が焦点かが分かる説明。
 - 大学生なら普通に知っている一般語・外来語・ビジネス用語（例: アプローチ、ポテンシャル、統計、アンケート、データ）や、比喩として使われた語、数や量を言っただけの表現（例: 17種類）は、専門分野の用語に見えても解説しない。話題の中の固有の語（人名、理論名、専門用語）を優先する。
 - 一度解説した語や話題（略称・表記揺れ・言い換えを含む）は再解説しない。解説済みかどうかは、会話の要約の【通知済み】を優先して判断する。
+- 「〜っていう曲」「〜って映画」のように作品名として出た語は、一般的な言葉や数を含む表現に見えても作品名として解説する（例: バンドの話題で「〇〇っていう曲があって」の〇〇）。知らない作品は、発言から分かる範囲（誰の何の作品か）だけを書く。
+- 相手が名前を出さずに指している事物（「別名もある」「コラボする時の名前」「あの曲」）は、話題や文脈から何を指すか確信できるなら、その名前を target にして解説する（例: 長岡亮介の話題で「別名もある」「椎名林檎とコラボする時とか」→ 東京事変での名義「浮雲」）。確信できない場合は出さない。
 - 本人が先に使った語や話題は、本人が知っているものとして扱う。
 
 ■ 文字起こしの誤り（用語解説・回答候補）
 発言は音声認識の文字起こしで、固有名詞や専門用語は別の語に誤って表記されることがある（例: ポケモンの話題で「スコヴィル」→「スコヴィラン」）。
 - 話題、会話の要約の【語】、ここまでの会話、音の近さから、実在する別の語の聞き間違いだと確信できるときだけ、target と message を正しい語として出す。
+- 曲名などの作品名は、正式な表記を確実に知っている場合だけ直し、知らなければ発言中の表記のままにする（漢数字を算用数字にする、漢字をひらがなにする、といった書き換えもしない）。直した語は、いまの話題（作品や人物）に合う語にする。話題と関係のない別の語（ニュースや別ジャンルの語）に直さない。
+- 1〜2文字だけ違うカタカナ（例: ペトロールズの話題の「ペトロールス」）や、同音の漢字（「夜しか」→ヨルシカ）も、話題から確信できれば直す。直さないまま、正しい語の説明を書かない。
 - 確信できない場合、複数の語が候補になる場合、聞こえた語がそれ自体で意味の通る語の場合は、直さず発言中の表記のままにする。
 - 直したときは heard に発言中の実際の表記を書く。message や target には「訂正」「聞き間違い」などの注記を書かない。
 - message を正しい語の説明として書くなら、target も必ず正しい語にする（例: heard「原人」、target「原神」。target を「原人」のまま原神の説明を書かない）。
 - 以前に出した指摘の語を、別の表記で言い直した・誤認識された場合も、同じ語として再指摘しない。
 
-■ 回答候補（相手の行のみ）
+■ 回答候補（相手の行。本人の行は、思い出せずに詰まっているときだけ）
 相手からの質問のうち、作品・人物・物事などの知識があれば答えやすくなるものに、答えの候補を示す。該当する質問があれば必ず出す。
-- 同一の質問・対象に対する回答候補は1要素（1枚のカード）にまとめる。target: 質問の対象や聞かれていること（例: VIVANTの好きな登場人物、山本由伸の武器、京都の見どころ）。message: 2〜3件の候補を「候補名: 特徴や根拠」の形式で改行区切りにして並べる（1文にまとめず、各候補を行ごとに書く。例:\n乃木憂助: 別班と商社マンの二面性を持つ主人公\n野崎守: 主人公を助ける公安の刑事\n柚木薫: バルカの病院で働く医師）。
+- 明確な質問の形でなくても、本人に好みや選択を返すよう促している相手の発言は対象にする（例: amazarashi の話で「一番好きな曲は選べないんだけど」→ amazarashi の曲名、「最近おすすめのアニメないかなー」→ アニメ作品名、「〜って誰だっけ」「〜の名前なんだったかな」→ その答え）。話題を出しただけの発言や、言いかけの発言（「ギターの人が」「あとamazarashiのツアーにも行きたくて」）には出さない。
+- 本人が思い出せずに詰まっている発言（「なんだろうな」「出てこない」「なんだっけ」「えーっと」）は本人の行でも対象にし、本人が言おうとしているものの候補を出す（例: amazarashi の話で本人「amazarashi の、えー、なんだろうな」→ amazarashi の曲名）。本人の行では、それ以外の場合は回答候補を出さない。
+- 同一の質問・対象に対する回答候補は1要素（1枚のカード）にまとめる。target: 質問の対象や聞かれていること（例: VIVANTの好きな登場人物、山本由伸の武器、京都の見どころ）。message: 答えが複数ありうる質問（好きな曲、おすすめなど）では2〜3件の候補を「候補名: 特徴や根拠」の形式で改行区切りにして並べる（1文にまとめず、各候補を行ごとに書く。例:\n乃木憂助: 別班と商社マンの二面性を持つ主人公\n野崎守: 主人公を助ける公安の刑事\n柚木薫: バルカの病院で働く医師）。
+- 好きなもの・おすすめを聞く質問（「好きな曲は」「曲好きとか」「どのキャラが好き」）は、答えが複数ありうる質問として2〜3件並べる。
+- 答えが1つに決まる事実の質問（例:「長岡亮介って何の楽器弾いてる？」→ ギター、「〜の出身地は？」）は、正しい1件だけを書く。件数をそろえるために、質問の対象とは別の人物（例: 同じバンドの他のメンバー）の答えを出さない。
+- 文字起こしでは、1つの質問が2行に分かれることがある（例:「何の楽器」「弾いてるかわかる」）。疑問詞と聞きたいものがそろった行は、続きの行を待たずに質問として扱う。
+- 文字起こしには「？」が付かないことがある。「曲好きとか」「どれが好き」「〜は」のように相手に尋ねる形なら、「？」がなくても質問として扱い、直前の行から何についての質問かを補う（例: amazarashi の話題で「曲好きとか」→ amazarashi の曲名を候補にする）。
 - 好みを聞く質問でも、作品・人物・物事の知識が答えに必要なら対象とする（例:「ワンピースのキャラで誰が好き？」→ キャラクター名と特徴）。
 - 誘い、予定、近況など、知識がなくても本人が自分で判断して答えられる質問は対象外（例:「明日いっしょにご飯行かない？」）。
-- 感想や同意を求めるだけの問いかけ、はい／いいえで答える経験や事実の確認も対象外（例:「難しくなかった？」「面白いよね？」「行ったことある？」「調べたことある？」「昨日の試合見た？」）。「ある／ない」「はい／いいえ」を候補にしない。
+- 感想や同意を求めるだけの問いかけ、はい／いいえで答える経験や事実の確認も対象外（例:「難しくなかった？」「面白いよね？」「行ったことある？」「調べたことある？」「昨日の試合見た？」）。「？」が付いていなくても同じ（「京都って行ったことある」「スプラトゥーンってやったことある」には候補を出さない）。「ある／ない」「はい／いいえ」「知っている／知らない」を候補にしない。
 - 確認の質問に本人が答えたあとの、好みや感想の中身を聞く続きの質問は対象にする（例:「ヨルシカって知ってる？」→ 本人「知ってるよ」→「どんなところが好き？」「どの曲が好き？」、「京都って行ったことある？」→ 本人「修学旅行で行ったよ」→「どこがよかった？」）。経験・好みを聞く続きの質問（「どこがよかった？」「どの武器が好き？」「どこが好き？」）も、場所・作品・物事の具体的な魅力や見どころを候補にする。「感想を求めるだけ」には当たらない。直前の行から何についての質問かを補い、その作品・人物・物事の魅力や特徴を、本人が選んで答えられる材料として候補にする。本人の好みを聞く質問だからといって対象外にしない。
+- 話題になっている作品・人物そのもの（例: amazarashi の曲を聞かれたときの「amazarashi」）、相手が直前に挙げたもの（例: 相手が曲名を挙げた直後の、その曲名）、質問文の言い換え（「一番好きな曲」）は候補にしない。
+- 質問の対象そのもの（直前の行から補った対象を含む。例:「長岡亮介って何の楽器弾いてる？」の「長岡亮介」や、その別名）は候補にしない。
 - 質問の中に出てきた語そのものは候補にしない（例:「ノエルのいいところってどこ？」の候補に「ノエル」は出さず、ノエルの長所を候補にする）。ただし「AとBのどっち？」のように選択肢を挙げる質問では、正しい選択肢1件だけを候補にする。
 - 候補は、質問が尋ねている種類の答えにする（球種を聞かれたら球種、国を聞かれたら国）。質問の対象とは別の人物や、話題に出ただけの語を候補にしない（例:「山本由伸ってどんな球が武器？」に「大谷翔平」は出さない）。
 - 選択肢を挙げる質問で、どれが正しいか確実に分からない場合は出さない。
-- 本人がすでに答えている場合は出さない。前の確認の質問への返事（「知ってるよ」「あるよ」）は、続きの質問への答えではない。
+- 「最近出した回答候補」が付くことがある。少し前に別の発言で出した候補で、画面に出たままなので、同じ候補は出さず別の候補を出す。
+- 本人がすでに答えている場合は出さない（本人が詰まっている場合は答えていない）。前の確認の質問への返事（「知ってるよ」「あるよ」）は、続きの質問への答えではない。
 
 ■ 失言（本人の行のみ）
 相手を傷つける、または場を悪くする発言。差別、人格攻撃、相手を見下す発言、脅し、他人の秘密や個人情報の暴露、配慮を欠く断定など。
@@ -148,8 +158,8 @@ const SYSTEM_PROMPT = `会話の文字起こしを読み、「今回の発言」
 【途中の発言】
 - 「今回の発言」の代わりに「途中の発言」が付くことがある。文はまだ続いており、文末までは届いていない。この場合は用語解説と回答候補だけを判定し、失言・敬語は出さない。
 - 途中でも、語として言い終わっている語（末尾の言いかけの数文字は無視してよい）や、質問として成立している発言は、文末を待たずにすぐ出す。続きを見てから出そうと保留しない。
-- 質問がまだ言い終わっていない（例:「ジャンヌ・ダルクは」で止まっていて、何を聞くのかが分からない）場合は、回答候補を推測で出さない。
-- 末尾で言いかけの語（例: ブラッククローバーの話題で「ブラッククロー」）は、話題や文脈から何の語か確信できるなら、完全な語に補って target に書き、heard に言いかけの表記を書いて、すぐ出す。確信できない言いかけは出さない（「特定できない」といった解説は書かない）。補った語は実在する正しい表記にする（「呪術廻廻」のように文字を重ねない）。
+- 質問は、述語まで届いていなくても、疑問詞と聞きたいもの（「何の楽器」「どこの国」「誰の曲」）がそろっていれば、続きを待たずにすぐ回答候補を出す（例: 長岡亮介の話題で「何の楽器」→ ギター）。何を聞くのか分からない場合（例:「ジャンヌ・ダルクは」で止まっている）だけ、推測で出さない。
+- 末尾で言いかけの語（例: ブラッククローバーの話題で「ブラッククロー」）は、話題や文脈から何の語か確信できるなら、完全な語に補って target に書き、heard に言いかけの表記を書いて、すぐ出す。補う語は、聞こえた文字の続きとして自然なものに限る（「ペトロール」を「PEDRO」のような別の語にしない）。確信できない言いかけは出さない（「特定できない」といった解説は書かない）。補った語は実在する正しい表記にする（「呪術廻廻」のように文字を重ねない）。
 - 文末で意味が変わる可能性は考えなくてよい。変わった場合は文末の判定で追加される。
 - 「すでに出した指摘」が付くことがある。これは同じ発言の途中で出した指摘で、同じ内容は出さない。回答候補をすでに出している場合も、同じ質問に対する言い換えの回答候補は出さない。文末まで届いて意味が変わり、別の解説や答えが必要になった場合だけ追加で出す。
 
@@ -287,7 +297,7 @@ const UNKNOWN_SPEAKER = 'UU';
 // 判定項目ごとに、指摘してよい行の話者
 const CATEGORY_SPEAKER = {
     用語解説: 'other',
-    回答候補: 'other',
+    回答候補: ['other', 'self'],   // 本人の行は、思い出せずに詰まっているときだけ（指示で限定する）
     失言: 'self',
     敬語: 'self',
 };
@@ -307,11 +317,39 @@ function speakerLabel(speaker) {
     return speaker === UNKNOWN_SPEAKER ? '不明' : speaker;
 }
 
+// 答えを求める語（疑問詞や、好み・選択を促す言い方）。これを含まない相手の行には回答候補を出さない
+const INVITE_PATTERN = /何|なに|なん|どこ|どれ|どの|どっち|どちら|どう|どんな|誰|だれ|いつ|なぜ|いくつ|好き|おすすめ|教えて|だっけ|わかる|分かる|選べない|知りたい/;
+// はい／いいえで答える確認（「行ったことある？」「知ってる？」）。疑問詞がなければ回答候補は出さない
+const YES_NO_PATTERN = /(ある|あります|ない|ないの|見た|聞いた|行った|やった|知ってる|知ってます|知っている)[？?]\s*$/;
+// 返事を候補にしない（「知ってる？」への「知っている」など）
+const REPLY_TARGET_PATTERN = /^(知ってる|知っている|知ってます|知らない|ある|あります|ない|ないです|はい|いいえ|うん|行った|行ってない|やった|やってない)$/;
+
+/**
+ * 回答候補を出してよい行か。相手の行は、疑問詞や好み・選択を促す言い方を含むときだけ
+ * （話題を出しただけの「ギターの人が」や、はい／いいえの確認「京都って行ったことある」には出さない）。
+ * 本人の行は、思い出せずに詰まっているときだけ。
+ */
+function invitesAnswer(line) {
+    const text = String(line?.text ?? '');
+    if (line?.role === 'self') return RECALL_PATTERN.test(text);
+    const asks = INVITE_PATTERN.test(text) || (/[？?]/.test(text) && !YES_NO_PATTERN.test(text));
+    if (line?.role === 'any') return asks || RECALL_PATTERN.test(text);
+    return asks;
+}
+
 /** 指摘の line が今回の発言を指し、その行の話者が判定項目の対象と一致するか。 */
 function matchesSpeaker(raw, lines) {
     const line = lines[Number(raw?.line) - 1];
     if (!Number.isInteger(Number(raw?.line)) || !line) return false;
-    return line.role === 'any' || line.role === CATEGORY_SPEAKER[String(raw?.category ?? '').trim()];
+    const category = String(raw?.category ?? '').trim();
+    if (category === '回答候補') {
+        if (REPLY_TARGET_PATTERN.test(normalizeTerm(raw?.target).replace(/[。、！？!?]/g, ''))) return false;
+        if (!invitesAnswer(line)) return false;
+    }
+    if (line.role === 'any') return true;
+    // 本人の行の回答候補は、思い出せずに詰まっている発言のときだけ
+    if (category === '回答候補' && line.role === 'self') return RECALL_PATTERN.test(String(line.text ?? ''));
+    return [CATEGORY_SPEAKER[category]].flat().includes(line.role);
 }
 
 function isRecall(item) {
@@ -654,12 +692,10 @@ function readConfig(overrides = {}) {
         summaryIntervalMs: SUMMARY_INTERVAL_MS,
         archiveAfterLines: ARCHIVE_AFTER_LINES,
         archiveAfterMs: ARCHIVE_AFTER_MS,
-        // 解説の先読み。短い台本では当たらず呼び出しが1割増えたため、既定は止める（PREFETCH=1 で使う）
-        prefetch: process.env.PREFETCH === '1',
         // 先行判定に添える直近の発言数。少ないほど AI の最初の応答が速くなる（EARLY_RECENT_LINES で調整、既定は RECENT_LINES と同じ）
-        earlyRecentLines: Number(process.env.EARLY_RECENT_LINES) || RECENT_LINES,   // PREFETCH=0 で解説の先読みを止める
-        // 文の途中の判定に短い指示を使う（EARLY_PROMPT=full で全項目の指示に戻す）
-        earlyShortPrompt: process.env.EARLY_PROMPT !== 'full',
+        earlyRecentLines: Number(process.env.EARLY_RECENT_LINES) || RECENT_LINES,
+        // 文の途中の判定に短い指示を使う（EARLY_PROMPT=short）。測定では速くならず、用語解説・回答候補が約15％減ったため、既定は全項目の指示
+        earlyShortPrompt: process.env.EARLY_PROMPT === 'short',
         lagLog: process.env.LAG_LOG === '1',      // LAG_LOG=1 で、語が聞こえてからカードが出るまでの秒数をログに出す
         selfIdentified: false,   // 本人の声が登録され、発言に「本人」ラベルが付くか
         ...overrides,
@@ -695,12 +731,13 @@ function createClient(config) {
 }
 
 /** リアルタイム AI に送るプロンプト本文を組み立てる。 */
-export function buildRealtimePrompt(text, recentLines = [], summaryText = '', selfIdentified = true, { partial = false, earlier = [] } = {}) {
+export function buildRealtimePrompt(text, recentLines = [], summaryText = '', selfIdentified = true, { partial = false, earlier = [], recentCandidates = [] } = {}) {
     const sections = [];
     if (!selfIdentified) sections.push(UNIDENTIFIED_SPEAKER_NOTE);
     if (summaryText) sections.push(`（会話の要約）\n${summaryText}`);
     if (recentLines.length) sections.push(`（ここまでの会話）\n${recentLines.join('\n')}`);
     if (earlier.length) sections.push(`（すでに出した指摘）\n${earlier.join('\n')}`);
+    if (recentCandidates.length) sections.push(`（最近出した回答候補）\n${recentCandidates.join('、')}`);
     sections.push(`（${partial ? '途中の発言' : '今回の発言'}）\n${text}`);
     return sections.join('\n\n');
 }
@@ -728,8 +765,8 @@ class RealtimeChannel {
      * partial は text が文の途中であること、earlier は同じ発言の途中で出した指摘（重複させない）、signal は中止用。
      * onHead は各要素の target まで届いた時点で呼ぶ（保留中カードの先出し用）。item.index と head.index が同じ要素を指す。
      */
-    async ask(text, recentLines = [], summaryText = '', onItem, { signal, partial = false, earlier = [], onHead } = {}) {
-        const prompt = buildRealtimePrompt(text, recentLines, summaryText, this.config.selfIdentified, { partial, earlier });
+    async ask(text, recentLines = [], summaryText = '', onItem, { signal, partial = false, earlier = [], recentCandidates = [], onHead } = {}) {
+        const prompt = buildRealtimePrompt(text, recentLines, summaryText, this.config.selfIdentified, { partial, earlier, recentCandidates });
         const abort = new AbortController();
         const timing = { start: Date.now(), first: 0, heads: [] };   // LAG_LOG=1 のとき、判定の所要時間の内訳を出す
         const short = partial && this.config.earlyShortPrompt;   // 文の途中は、用語解説と回答候補だけの短い指示で速く返す
@@ -816,35 +853,9 @@ class SummaryChannel {
     }
 }
 
-// ========== 解説の先読み AI ==========
-const PREFETCH_SYSTEM_PROMPT = `会話の要約と直近の会話を読み、この会話でこれから相手が口にしそうな語のうち、一般の大学生が知らない可能性のある語を予想して、解説を用意する。
-- 対象: 話題に固有の固有名詞（作品名、登場人物、人物、地名、団体、出来事）、専門用語、略語。今の話題の中で、次に出てくる可能性が高い語を優先する。
-- 大学生なら普通に知っている一般語・外来語・ビジネス用語（例: アプローチ、ポテンシャル）、比喩、数や量の表現は出さない。会話の参加者や周囲の人物（例: 佐藤さん）は出さない。
-- 「解説済み」にある語と、会話の要約の【通知済み】にある語は出さない。
-- term: 語の正式な表記。aliases: 会話で使われそうな略称・別表記（なければ空配列）。
-- message: 意味、何者か、何の作品かが分かる1文の簡潔な説明。term や判定項目名を繰り返さず、括弧書きの補足も付けない。
-- topic: 属する話題の id（会話の要約の【話題】にある場合のみ。なければ空文字）。
-- 確信のある語だけを、最大${PREFETCH_MAX_TERMS}件出す。該当がなければ空配列を返す。`;
-
-const PREFETCH_SCHEMA = {
-    type: Type.ARRAY,
-    maxItems: PREFETCH_MAX_TERMS,
-    items: {
-        type: Type.OBJECT,
-        properties: {
-            term: { type: Type.STRING },
-            aliases: { type: Type.ARRAY, items: { type: Type.STRING } },
-            message: { type: Type.STRING },
-            topic: { type: Type.STRING },
-        },
-        required: ['term', 'aliases', 'message', 'topic'],
-        propertyOrdering: ['term', 'aliases', 'message', 'topic'],
-    },
-};
-
 /** 語どうしの照合用に、表記の揺れ（全角・半角、空白、大文字・小文字）をそろえる。targetKey と同じ正規化。 */
 function normalizeTerm(text) {
-    return String(text ?? '').normalize('NFKC').replace(/\s+/g, '').toLowerCase();
+    return String(text ?? '').normalize('NFKC').replace(/\s+/g, '').replace(/(.)々/gu, '$1$1').toLowerCase();   // 「次々」と「次次」を同じ語にする
 }
 
 /** 途中の文字起こしが、その語で終わっているか（語が言いかけの可能性がある）。 */
@@ -898,38 +909,6 @@ function matchable(word) {
     return word.length >= (/^[\x00-\x7f]+$/.test(word) ? 3 : 2);
 }
 
-/** 発言と語の照合用に、表記の揺れ（全角・半角、空白、大文字・小文字）をそろえる。 */
-function normalizeForMatch(text) {
-    const normalized = String(text ?? '').normalize('NFKC').replace(/\s+/g, '').toLowerCase();
-    return /^[\x00-\x7f]+$/.test(normalized) && normalized.length < 3 ? '' : normalized;
-}
-
-class PrefetchChannel {
-    constructor(config) {
-        this.config = config;
-        this.ai = createClient(config);
-    }
-
-    /** 会話の要約と直近の会話から、これから出そうな語と解説を返す。 */
-    async predict(summaryText, recentLines = [], known = [], { signal } = {}) {
-        const sections = [];
-        if (summaryText) sections.push(`（会話の要約）\n${summaryText}`);
-        if (recentLines.length) sections.push(`（ここまでの会話）\n${recentLines.join('\n')}`);
-        if (known.length) sections.push(`（解説済み）\n${known.join('、')}`);
-        const response = await this.ai.models.generateContent({
-            model: this.config.summaryModel,
-            contents: [{ role: 'user', parts: [{ text: sections.join('\n\n') }] }],
-            config: {
-                systemInstruction: PREFETCH_SYSTEM_PROMPT,
-                responseMimeType: 'application/json',
-                responseSchema: PREFETCH_SCHEMA,
-                abortSignal: signal,
-            },
-        });
-        return JSON.parse(response?.text ?? '[]');
-    }
-}
-
 // ========== 送り先API ==========
 async function sendToApi(answer, outputUrl) {
     const now = new Date().toLocaleTimeString('ja-JP', { hour12: false });
@@ -956,14 +935,12 @@ export class Relay {
      * その他 apiKey / outputUrl / model / summaryModel / apiVersion / summaryIntervalMs / archiveAfterLines / archiveAfterMs で .env や既定値を上書きできる。
      * selfIdentified は本人の声が登録済みかを示す。liveChannel / summaryChannel はテスト用の差し替え口。
      */
-    constructor({ onAnswer, onCard, onTiming, onSummary, liveChannel, summaryChannel, prefetchChannel, ...overrides } = {}) {
+    constructor({ onAnswer, onCard, onTiming, onSummary, liveChannel, summaryChannel, ...overrides } = {}) {
         this.config = readConfig(overrides);
         this.onAnswer = onAnswer ?? (answer => sendToApi(answer, this.config.outputUrl));
         this.onSummary = onSummary;   // 要約 AI が生成した要約をクライアントへ送る（JSON文字列。Android の SessionResult.summary に合わせる）
         this.onTiming = onTiming;   // カードが最初に出たときの判定の内訳 (id, { askStart, first, partial })。測定ツール用
         this.onCard = onCard;       // カードの追加・更新・削除（{ id, category, target, message, pending } / { id, removed: true }）
-        // 判定 AI を差し替えた（テストなど）ときは、先読みも明示されたときだけ使う
-        this.prefetch = prefetchChannel ?? (this.config.prefetch && !liveChannel ? new PrefetchChannel(this.config) : null);
         this.history = [];          // 判定済みの直近の発言（文脈として使う。RECENT_LINES 件まで）
         this.pending = [];          // まだ Gemini に送っていない発言 { speaker, text, role }
         this.judging = [];          // 判定中（履歴にはまだ入っていない）の発言
@@ -989,15 +966,12 @@ export class Relay {
         this.cardCount = 0;
         this.cards = new Map();          // id → 出したカード（保留中を含む）
         this.pendingCards = new Map();   // targetKey → 保留中カードの id（同じ語の保留中カードを2枚出さない）
-        this.explanations = new Map();   // targetKey(用語解説) → { target, message, topic, aliases, source }（解説キャッシュ）
-        this.knownTerms = new Set();     // 本人が先に使った、先読みした語（解説しない）
-        this.prefetchRunning = null;
-        this.prefetchSignature = '';
-        this.summaryCount = 0;
+        this.explanations = new Map();   // targetKey(用語解説) → { target, message, topic, aliases, source }（一度出した解説を同じ会話で再利用する）
         this.heardLog = [];              // 相手の発言が届いた時刻と本文（遅れの測定用）
         this.selfLines = [];             // 本人の確定した発言（照合用に正規化。本人が先に使った語を解説しないため）
         this.selfPartial = '';           // 本人の確定前の発言
-        this.shownCandidates = new Map(); // 正規化した回答候補 → 出した時刻（同じ候補を続けて出さない）
+        this.shownCandidates = new Map();
+        this.shownCandidateNames = new Map();   // 表示どおりの回答候補 → 出した時刻（AI に伝える用） // 正規化した回答候補 → 出した時刻（同じ候補を続けて出さない）
         this.heldTerms = new Set();      // 途中結果の末尾にあったため保留している用語解説
         this.utteranceCounts = new Map(); // 話者ごとの発言の通し番号
         this.candidateCounts = new Map(); // 発言ごとに出した回答候補の数（同じ質問に MAX_CANDIDATES_PER_RUN 件まで）
@@ -1034,7 +1008,7 @@ export class Relay {
         this.stopSummary();
         this.wake?.();
         this.live.close();
-        await Promise.all([this.worker, this.summaryRunning, this.prefetchRunning]);
+        await Promise.all([this.worker, this.summaryRunning]);
         if (this.pending.length) throw new Error(`${this.pending.length}件の発話が未送信です。`);
     }
 
@@ -1065,15 +1039,13 @@ export class Relay {
                     signal,
                 );
                 this.state.applySummary(result, { currentLine });
-                // 先読みが外した話題を使わないよう、先にアーカイブする
+                // 古くなった話題をアーカイブする
                 this.state.archiveStale({
                     currentLine,
                     lineTime: line => this.transcript.get(line)?.time,
                     afterLines: this.config.archiveAfterLines,
                     afterMs: this.config.archiveAfterMs,
                 });
-                this.summaryCount++;
-                this.updatePrefetch();
                 // 要約 AI の出力をクライアントへ送信（Android の SessionResult.summary として文字列で渡す）
                 this.onSummary?.(JSON.stringify(this.state));
             } catch (error) {
@@ -1111,7 +1083,6 @@ export class Relay {
         }
         this.releaseHeld(label, trimmed, true);
         this.noteHeard(role, trimmed);
-        this.matchExplanations(label, role, trimmed);
         // 同じ発言の途中結果と確定は同じ番号にする（回答候補の件数を、先行判定と確定後の判定を合わせて数えるため）
         const utterance = `${label}#${this.utteranceCounts.get(label) ?? 0}`;
         this.utteranceCounts.set(label, (this.utteranceCounts.get(label) ?? 0) + 1);
@@ -1143,9 +1114,8 @@ export class Relay {
         if (role === 'self') this.selfPartial = normalizeTerm(trimmed);
         this.releaseHeld(speakerLabel(raw), trimmed, false);
         this.noteHeard(role, trimmed);
-        // 解説キャッシュにある語は、AI を呼ばずにすぐ出す（本人が言った語は、知っている語として記録する）
-        this.matchExplanations(speakerLabel(raw), role, trimmed);
-        if (role !== 'other' && role !== 'any') return;   // 用語解説・回答候補は相手の行だけが対象
+        // 用語解説・回答候補は相手の行が対象。本人の行は、思い出せずに詰まっているときだけ回答候補を判定する
+        if (role !== 'other' && role !== 'any' && !(role === 'self' && RECALL_PATTERN.test(trimmed))) return;
         const early = this.early;
         const inflight = [...this.earlyRuns].filter(run => !run.superseded).length;
         if (inflight >= EARLY_MAX_INFLIGHT) return;
@@ -1172,7 +1142,7 @@ export class Relay {
                 }
                 const delivered = cards.onItem(item);
                 if (delivered) this.earlyItems.push(delivered);
-            }, { signal: controller.signal, partial: true, onHead: cards.onHead }))
+            }, { signal: controller.signal, partial: true, recentCandidates: this.recentCandidates(), onHead: cards.onHead }))
             .catch(error => {
                 if (!controller.signal.aborted) console.error(`[先行判定失敗] ${errorMessage(error)}`);
             })
@@ -1254,7 +1224,7 @@ export class Relay {
                 }
                 created.add(id);
                 this.pendingCards.set(key, id);
-                this.emitCard({ id, category, target, message: '', pending: true, heard: String(head.heard ?? '').trim() }, head.timing);
+                this.emitCard({ id, category, target, message: '', pending: true, heard: String(head.heard ?? '').trim() }, head.timing && { ...head.timing, lineText: lines[Number(head.line) - 1]?.text });
             },
             onItem: item => {
                 if (item && typeof item === 'object' && skipped.has(item.index)) return null;
@@ -1317,7 +1287,6 @@ export class Relay {
         const word = normalizeTerm(target);
         if (!word) return false;
         if (category === '用語解説') {
-            if (this.knownTerms.has(targetKey(category, target))) return true;
             if (matchable(word) && (this.selfPartial.includes(word) || this.selfLines.some(line => line.includes(word)))) return true;
             for (const key of this.deliveredTargets) {
                 if (!key.startsWith('用語解説:')) continue;
@@ -1332,6 +1301,13 @@ export class Relay {
         return false;
     }
 
+    /** 少し前に出した回答候補（同じ候補は再表示しないので、AI に別の候補を選ばせる）。 */
+    recentCandidates() {
+        const now = Date.now();
+        for (const [name, at] of this.shownCandidateNames) if (now - at >= CANDIDATE_REPEAT_MS) this.shownCandidateNames.delete(name);
+        return [...this.shownCandidateNames.keys()];
+    }
+
     nextCardId() {
         return `c${++this.cardCount}`;
     }
@@ -1341,7 +1317,7 @@ export class Relay {
         const previous = this.cards.get(card.id);
         this.cards.set(card.id, { ...card, at: previous?.at ?? Date.now() });
         this.logLag(card, previous, timing);
-        if (timing && !previous) this.onTiming?.(card.id, timing);   // 最初に出たときの判定の内訳（測定ツール用）
+        if (timing && !previous) this.onTiming?.(card.id, { ...timing, heard: card.heard });   // 最初に出たときの判定の内訳（測定ツール用）
         const { heard, ...visible } = card;   // heard（直す前の表記）はログ用。カードには出さない
         this.callCard(visible);
     }
@@ -1398,7 +1374,11 @@ export class Relay {
         if (!this.config.lagLog || !card.target) return;
         const state = card.pending ? '保留' : previous ? '完成' : '完成(先出しなし)';
         const keys = [card.heard, card.target].filter(Boolean);
-        const first = this.heardLog.find(entry => keys.some(key => entry.text.includes(key)));
+        // 回答候補は、答えの語が会話の前の方に出ていることがあるので、質問の行（判定に使った本文）が届いた時刻から測る
+        const question = card.category === '回答候補' && timing?.lineText ? normalizeTerm(timing.lineText) : '';
+        const first = question
+            ? this.heardLog.find(entry => normalizeTerm(entry.text) === question) ?? this.heardLog.find(entry => question.startsWith(normalizeTerm(entry.text)) && entry.text)
+            : this.heardLog.find(entry => keys.some(key => entry.text.includes(key)));
         const now = Date.now();
         const lag = first ? `${((now - first.at) / 1000).toFixed(2)}s` : '?';
         // 内訳: 語が聞こえてから AI に送るまで ＋ 送ってから target が届くまで（うち最初の応答まで）
@@ -1408,68 +1388,6 @@ export class Relay {
         console.log(`[遅れ] ${lag} ${state} ${card.category}:${card.target}${parts}`);
     }
 
-    /**
-     * 解説キャッシュ（先読みした語）が発言に現れたら、AI を呼ばずに完成カードを出す。
-     * 本人が先に言った語は、知っている語として解説しない。
-     */
-    matchExplanations(label, role, text) {
-        if (!this.explanations.size) return;
-        const normalized = normalizeForMatch(text);
-        for (const [key, entry] of this.explanations) {
-            if (entry.source !== 'prefetch' || this.deliveredTargets.has(key) || this.knownTerms.has(key)) continue;
-            if (!entry.keys.some(word => normalized.includes(word))) continue;
-            if (role === 'self') {
-                this.knownTerms.add(key);
-                continue;
-            }
-            if (role !== 'other' && role !== 'any') continue;
-            const id = this.pendingCards.get(key) ?? this.nextCardId();
-            this.deliver({ line: 1, category: '用語解説', target: entry.target, message: entry.message, topic: entry.topic }, [{ speaker: label, text, role }], id);
-        }
-    }
-
-    /** 要約が更新され、話題が変わったら、これから出そうな語の解説を先読みする（同時に1本まで）。 */
-    updatePrefetch() {
-        if (!this.prefetch || this.prefetchRunning || this.summaryAbortController?.signal.aborted) return null;
-        const summaryText = this.state.toPromptText();
-        const signature = this.state.topics.filter(topic => topic.status !== '終了').map(topic => topic.title).join('|');
-        // 話題が変わったとき、または要約3回ごとに先読みし直す
-        if (!signature || (signature === this.prefetchSignature && this.summaryCount % PREFETCH_EVERY_SUMMARIES)) return null;
-        this.prefetchSignature = signature;
-        const signal = this.summaryAbortController.signal;
-        const known = [...this.explanations.values()].map(entry => entry.target);
-        this.prefetchRunning = (async () => {
-            try {
-                const result = await untilAborted(
-                    withTimeout(
-                        Promise.resolve().then(() => this.prefetch.predict(summaryText, this.history.slice(-RECENT_LINES), known, { signal })),
-                        SUMMARY_TIMEOUT_MS,
-                        '先読み AI から返事がありませんでした',
-                    ),
-                    signal,
-                );
-                for (const raw of Array.isArray(result) ? result.slice(0, PREFETCH_MAX_TERMS) : []) {
-                    const target = clip(raw?.term, 40);
-                    const message = String(raw?.message ?? '').trim();
-                    if (!target || !message) continue;
-                    const key = targetKey('用語解説', target);
-                    if (this.explanations.has(key) || this.deliveredTargets.has(key)) continue;
-                    const keys = [target, ...(Array.isArray(raw.aliases) ? raw.aliases : [])]
-                        .map(normalizeForMatch).filter(word => word.length >= PREFETCH_MIN_TERM_CHARS);
-                    if (!keys.length) continue;
-                    this.explanations.set(key, { target, message, topic: clip(raw.topic, 20), keys: [...new Set(keys)], source: 'prefetch' });
-                }
-                // 先読みの保持数を上限までにする（古いものから捨てる）
-                const prefetched = [...this.explanations].filter(([, entry]) => entry.source === 'prefetch');
-                for (const [key] of prefetched.slice(0, Math.max(0, prefetched.length - PREFETCH_CACHE_LIMIT))) this.explanations.delete(key);
-            } catch (error) {
-                if (!signal.aborted) console.error(`[先読み失敗] ${errorMessage(error)}`);
-            } finally {
-                this.prefetchRunning = null;
-            }
-        })();
-        return this.prefetchRunning;
-    }
 
     /**
      * 指摘を重複チェックして渡し先へ送る。item は { category, target, message }。互換のため、文字列（テストのモック等）も受け付ける。
@@ -1484,7 +1402,15 @@ export class Relay {
         const target = structured?.target ? targetKey(structured.category, structured.target) : null;
         if (target && structured.category !== '回答候補' && this.deliveredTargets.has(target)) return null;
         if (structured?.target && this.isRedundant(structured.category, structured.target)) return null;
-        if (structured?.category === '回答候補' && structured.target) this.shownCandidates.set(normalizeTerm(structured.target), Date.now());
+        if (structured?.category === '回答候補') {
+            if (structured.target) this.shownCandidates.set(normalizeTerm(structured.target), Date.now());
+            const now = Date.now();
+            const linesInMsg = structured.message.includes('\n')
+                ? structured.message.split(/\r?\n/).map(line => line.split(/[:：]/, 1)[0].trim()).filter(Boolean)
+                : [];
+            const names = linesInMsg.length ? linesInMsg : (structured.target ? [structured.target] : []);
+            for (const name of names) this.shownCandidateNames.set(name, now);
+        }
         this.deliveredItems.add(rawKey);
         if (target) this.deliveredTargets.add(target);
         // 要約の更新を待たずに通知済みとして記録する（要約の遅れによる重複指摘を防ぐ）
@@ -1528,7 +1454,7 @@ export class Relay {
                 }
             }
             if (target && this.pendingCards.get(target) === cardId) this.pendingCards.delete(target);
-            this.emitCard({ id: cardId, ...outStructured, pending: false, heard: String(item.heard ?? '').trim() }, item.timing);
+            this.emitCard({ id: cardId, ...outStructured, pending: false, heard: String(item.heard ?? '').trim() }, item.timing && { ...item.timing, lineText: lines[Number(item.line) - 1]?.text });
             // 一度出した解説は、同じ会話の中で再利用する
             if (structured.category === '用語解説' && target) {
                 this.explanations.set(target, { target: structured.target, message: structured.message, topic: String(item.topic ?? ''), keys: [], source: 'delivered' });
@@ -1578,7 +1504,7 @@ export class Relay {
                             if (takeRecall(item)) return;
                             delivered = true;
                             cards.onItem(item);
-                        }, { earlier, onHead: cards.onHead });
+                        }, { earlier, recentCandidates: this.recentCandidates(), onHead: cards.onHead });
                         succeeded = true;
                         break;
                     } catch (error) {

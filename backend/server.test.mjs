@@ -168,7 +168,8 @@ test('delivers feedback only for the speakers each category targets', async t =>
     const identified = await run(true);
     assert.equal(identified.prompt, '[1] S1: RAG も知らないの？頭悪いね\n[2] 本人: 田中さんが参られたんですね\n[3] 不明: うるさい');
     assert.deepEqual(identified.categories, ['用語解説:RAG', '敬語:参られた']);
-    assert.deepEqual((await run(false)).categories, ['用語解説:RAG', '失言:頭悪いね', '敬語:参られた', '回答候補:ルフィ', '失言:うるさい']);
+    // 回答候補は、答えを求める言い方を含む行だけ（「田中さんが参られたんですね」には出さない）
+    assert.deepEqual((await run(false)).categories, ['用語解説:RAG', '失言:頭悪いね', '敬語:参られた', '失言:うるさい']);
 });
 
 test('keeps line from the Gemini stream so speaker filtering works end to end', async t => {
@@ -1113,42 +1114,6 @@ test('removes a pending card whose item never completes and does not duplicate c
     ], '確定後の判定は RAG を重複させない');
 });
 
-test('delivers a prefetched explanation without calling the judge AI and skips terms the user said first', async t => {
-    t.mock.method(console, 'log', () => {});
-    const cards = [];
-    const summaryChannel = {
-        async summarize() {
-            return { scene: { relations: [], tone: '' }, topics: [{ id: 't1', title: 'ブラッククローバー', status: '継続中' }], terms: [], questions: [], resolved: [] };
-        },
-    };
-    const prefetchChannel = {
-        calls: 0,
-        async predict() {
-            this.calls++;
-            return [
-                { term: 'ノエル・シルヴァ', aliases: ['ノエル'], message: '黒の暴牛の魔道士。', topic: 't1' },
-                { term: 'アスタ', aliases: [], message: '主人公。', topic: 't1' },
-            ];
-        },
-    };
-    const liveChannel = streamingLiveChannel(async () => []);
-    const relay = new Relay({
-        apiKey: 'test-key', selfIdentified: true, liveChannel, summaryChannel, prefetchChannel, summaryIntervalMs: 10,
-        onCard: card => cards.push(card), onAnswer() {},
-    });
-    await relay.start();
-    relay.onLine('S1', 'ブラクロ見てる？');
-    await waitUntil(() => relay.explanations.size === 2);
-    assert.equal(prefetchChannel.calls, 1);
-    relay.onPartial('本人', 'アスタは知ってる');
-    relay.onPartial('S1', 'ノエルが好きなんだよね');
-    await pause(20);
-    await relay.stop();
-    assert.deepEqual(cards.filter(card => !card.pending), [
-        { id: 'c1', category: '用語解説', target: 'ノエル・シルヴァ', message: '黒の暴牛の魔道士。', pending: false },
-    ]);
-});
-
 test('streams pending cards over SSE and returns them only to clients that ask for pending', async t => {
     let options;
     const request = await startServer(t, {
@@ -1216,7 +1181,7 @@ test('skips terms the user said first, paraphrases of explained terms, and repea
         onAnswer() {},
     });
     await relay.start();
-    for (const [speaker, text] of [['S1', '一'], ['本人', '量子コンピュータの記事を読んでる'], ['S1', '二'], ['S1', '三'], ['S1', '四']]) {
+    for (const [speaker, text] of [['S1', '一'], ['本人', '量子コンピュータの記事を読んでる'], ['S1', '二'], ['S1', '誰が好き？三'], ['S1', '誰が好き？四']]) {
         relay.onLine(speaker, text);
         await waitUntil(() => relay.pending.length === 0 && liveChannel.calls.length > 0);
         await pause(80);
@@ -1340,6 +1305,62 @@ test('uses a shorter instruction without the 失言 and 敬語 rules for partial
     assert.match(EARLY_SYSTEM_PROMPT, /【共通ルール】/);
 });
 
+test('shows answer candidates on the user own line only while the user is stuck recalling something', async t => {
+    t.mock.method(console, 'log', () => {});
+    const answers = [];
+    const liveChannel = {
+        async connect() {},
+        async ask(text, recent, summary, onItem) {
+            onItem({ line: 1, category: '回答候補', target: '季節は次々死んでいく', message: 'amazarashi の代表曲。' });
+            onItem({ line: 2, category: '回答候補', target: 'ルフィ', message: '主人公。' });
+            return [];
+        },
+        close() {},
+    };
+    const relay = new Relay({ apiKey: 'test-key', liveChannel, selfIdentified: true, onAnswer: (_, item) => answers.push(item.target) });
+    await relay.start();
+    relay.pending.push(
+        { speaker: '本人', text: 'amazarashiの、えー、なんだろうな', role: 'self' },
+        { speaker: '本人', text: 'ワンピース好きだよ', role: 'self' },
+    );
+    relay.wake?.();
+    await waitUntil(() => answers.length > 0);
+    await pause(20);
+    await relay.stop();
+    assert.deepEqual(answers, ['季節は次々死んでいく']);
+});
+
+test('gives answer candidates only on lines that ask for an answer, and never offers a bare reply', async t => {
+    t.mock.method(console, 'log', () => {});
+    const answers = [];
+    const liveChannel = {
+        async connect() {},
+        async ask(text, recent, summary, onItem) {
+            text.split('\n').forEach((_, index) => {
+                onItem({ line: index + 1, category: '回答候補', target: `候補${index + 1}`, message: '理由。' });
+            });
+            onItem({ line: 5, category: '回答候補', target: '知っている', message: '返事。' });
+            return [];
+        },
+        close() {},
+    };
+    const relay = new Relay({ apiKey: 'test-key', liveChannel, selfIdentified: true, onAnswer: (_, item) => answers.push(item.target) });
+    await relay.start();
+    relay.pending.push(
+        { speaker: 'S1', text: 'ギターの人がかっこいいんだよね', role: 'other' },     // 話題を出しただけ
+        { speaker: 'S1', text: '京都って行ったことある', role: 'other' },             // はい／いいえの確認
+        { speaker: 'S1', text: 'スプラトゥーンってやったことある？', role: 'other' }, // はい／いいえの確認
+        { speaker: 'S1', text: '一番好きな曲は選べないんだけど', role: 'other' },     // 好みを促す
+        { speaker: 'S1', text: 'どこがよかった', role: 'other' },                     // 疑問詞（「？」なし）
+        { speaker: 'S1', text: '女の子のキャラの中だと？', role: 'other' },           // 省略された質問
+    );
+    relay.wake?.();
+    await waitUntil(() => answers.length >= 3);
+    await pause(20);
+    await relay.stop();
+    assert.deepEqual(answers, ['候補4', '候補5', '候補6']);
+});
+
 test('groups multiple answer candidates for one question into a single card in HTTP state and SSE', async t => {
     t.mock.method(console, 'log', () => {});
     let relayOptions;
@@ -1426,7 +1447,7 @@ test('updates the same answer candidate card across consecutive utterances about
         onAnswer() {},
     });
     await relay.start();
-    relay.onLine('S1', '京都って行ったことある？');
+    relay.onLine('S1', '京都ってどんなところがおすすめ？');
     await waitUntil(() => cards.size === 1);
     relay.onLine('S1', 'どこがよかった？');
     await waitUntil(() => [...cards.values()][0]?.target === '京都のおすすめスポット');
