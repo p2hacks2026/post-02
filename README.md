@@ -60,8 +60,8 @@ muuunを利用することで、デート中にうまく会話ができないと
     * うれしいポイント : スマートフォンやスマートウォッチを確認する必要がなくなり、相手との会話に集中したまま必要な情報を確認できる。
 
 ## スクリーンショット
-<img width="2160" height="2880" alt="image" src="https://github.com/user-attachments/assets/20c8d703-b923-4e63-886d-fc7ee25d9b82" />
-スマートウォッチの画面
+スマートウォッチの画面  
+<img width="216" height="288" alt="image" src="https://github.com/user-attachments/assets/20c8d703-b923-4e63-886d-fc7ee25d9b82" />
 
 ## 開発体制
 
