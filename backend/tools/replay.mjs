@@ -93,7 +93,8 @@ for (let run = 1; run <= repeat; run++) {
 
     for (const [id, card] of cards) {
         const key = normalize(card.target ?? '');
-        const first = heard.find(entry => key && normalize(entry.text).includes(key));
+        // 回答候補は、答えの語が会話に前から出ていることがあるので、常に質問の文末から測る
+        const first = card.category === '回答候補' ? null : heard.find(entry => key && normalize(entry.text).includes(key));
         if (!first) {
             if (card.category === '回答候補') {
                 const end = heard.filter(entry => entry.end && entry.at <= card.first).at(-1);

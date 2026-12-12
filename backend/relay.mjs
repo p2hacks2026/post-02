@@ -125,6 +125,7 @@ const SYSTEM_PROMPT = `会話の文字起こしを読み、「今回の発言」
 - 質問の中に出てきた語そのものは候補にしない（例:「ノエルのいいところってどこ？」の候補に「ノエル」は出さず、ノエルの長所を候補にする）。ただし「AとBのどっち？」のように選択肢を挙げる質問では、正しい選択肢1件だけを候補にする。
 - 候補は、質問が尋ねている種類の答えにする（球種を聞かれたら球種、国を聞かれたら国）。質問の対象とは別の人物や、話題に出ただけの語を候補にしない（例:「山本由伸ってどんな球が武器？」に「大谷翔平」は出さない）。
 - 選択肢を挙げる質問で、どれが正しいか確実に分からない場合は出さない。
+- 「最近出した回答候補」が付くことがある。少し前に別の発言で出した候補で、画面に出たままなので、同じ候補は出さず別の候補を出す。
 - 本人がすでに答えている場合は出さない（本人が詰まっている場合は答えていない）。前の確認の質問への返事（「知ってるよ」「あるよ」）は、続きの質問への答えではない。
 
 ■ 失言（本人の行のみ）
@@ -596,12 +597,13 @@ function createClient(config) {
 }
 
 /** リアルタイム AI に送るプロンプト本文を組み立てる。 */
-export function buildRealtimePrompt(text, recentLines = [], summaryText = '', selfIdentified = true, { partial = false, earlier = [] } = {}) {
+export function buildRealtimePrompt(text, recentLines = [], summaryText = '', selfIdentified = true, { partial = false, earlier = [], recentCandidates = [] } = {}) {
     const sections = [];
     if (!selfIdentified) sections.push(UNIDENTIFIED_SPEAKER_NOTE);
     if (summaryText) sections.push(`（会話の要約）\n${summaryText}`);
     if (recentLines.length) sections.push(`（ここまでの会話）\n${recentLines.join('\n')}`);
     if (earlier.length) sections.push(`（すでに出した指摘）\n${earlier.join('\n')}`);
+    if (recentCandidates.length) sections.push(`（最近出した回答候補）\n${recentCandidates.join('、')}`);
     sections.push(`（${partial ? '途中の発言' : '今回の発言'}）\n${text}`);
     return sections.join('\n\n');
 }
@@ -629,8 +631,8 @@ class RealtimeChannel {
      * partial は text が文の途中であること、earlier は同じ発言の途中で出した指摘（重複させない）、signal は中止用。
      * onHead は各要素の target まで届いた時点で呼ぶ（保留中カードの先出し用）。item.index と head.index が同じ要素を指す。
      */
-    async ask(text, recentLines = [], summaryText = '', onItem, { signal, partial = false, earlier = [], onHead } = {}) {
-        const prompt = buildRealtimePrompt(text, recentLines, summaryText, this.config.selfIdentified, { partial, earlier });
+    async ask(text, recentLines = [], summaryText = '', onItem, { signal, partial = false, earlier = [], recentCandidates = [], onHead } = {}) {
+        const prompt = buildRealtimePrompt(text, recentLines, summaryText, this.config.selfIdentified, { partial, earlier, recentCandidates });
         const abort = new AbortController();
         const timing = { start: Date.now(), first: 0, heads: [] };   // LAG_LOG=1 のとき、判定の所要時間の内訳を出す
         const short = partial && this.config.earlyShortPrompt;   // 文の途中は、用語解説と回答候補だけの短い指示で速く返す
@@ -743,7 +745,7 @@ const PREFETCH_SCHEMA = {
 
 /** 語どうしの照合用に、表記の揺れ（全角・半角、空白、大文字・小文字）をそろえる。targetKey と同じ正規化。 */
 function normalizeTerm(text) {
-    return String(text ?? '').normalize('NFKC').replace(/\s+/g, '').toLowerCase();
+    return String(text ?? '').normalize('NFKC').replace(/\s+/g, '').replace(/(.)々/gu, '$1$1').toLowerCase();   // 「次々」と「次次」を同じ語にする
 }
 
 /** 途中の文字起こしが、その語で終わっているか（語が言いかけの可能性がある）。 */
@@ -875,7 +877,8 @@ export class Relay {
         this.heardLog = [];              // 相手の発言が届いた時刻と本文（遅れの測定用）
         this.selfLines = [];             // 本人の確定した発言（照合用に正規化。本人が先に使った語を解説しないため）
         this.selfPartial = '';           // 本人の確定前の発言
-        this.shownCandidates = new Map(); // 正規化した回答候補 → 出した時刻（同じ候補を続けて出さない）
+        this.shownCandidates = new Map();
+        this.shownCandidateNames = new Map();   // 表示どおりの回答候補 → 出した時刻（AI に伝える用） // 正規化した回答候補 → 出した時刻（同じ候補を続けて出さない）
         this.heldTerms = new Set();      // 途中結果の末尾にあったため保留している用語解説
         this.utteranceCounts = new Map(); // 話者ごとの発言の通し番号
         this.candidateCounts = new Map(); // 発言ごとに出した回答候補の数（同じ質問に MAX_CANDIDATES_PER_RUN 件まで）
@@ -1037,7 +1040,7 @@ export class Relay {
                 }
                 const delivered = cards.onItem(item);
                 if (delivered) this.earlyItems.push(delivered);
-            }, { signal: controller.signal, partial: true, onHead: cards.onHead }))
+            }, { signal: controller.signal, partial: true, recentCandidates: this.recentCandidates(), onHead: cards.onHead }))
             .catch(error => {
                 if (!controller.signal.aborted) console.error(`[先行判定失敗] ${errorMessage(error)}`);
             })
@@ -1178,6 +1181,13 @@ export class Relay {
         return false;
     }
 
+    /** 少し前に出した回答候補（同じ候補は再表示しないので、AI に別の候補を選ばせる）。 */
+    recentCandidates() {
+        const now = Date.now();
+        for (const [name, at] of this.shownCandidateNames) if (now - at >= CANDIDATE_REPEAT_MS) this.shownCandidateNames.delete(name);
+        return [...this.shownCandidateNames.keys()];
+    }
+
     nextCardId() {
         return `c${++this.cardCount}`;
     }
@@ -1307,7 +1317,10 @@ export class Relay {
         const target = structured?.target ? targetKey(structured.category, structured.target) : null;
         if (target && structured.category !== '回答候補' && this.deliveredTargets.has(target)) return null;
         if (structured?.target && this.isRedundant(structured.category, structured.target)) return null;
-        if (structured?.category === '回答候補' && structured.target) this.shownCandidates.set(normalizeTerm(structured.target), Date.now());
+        if (structured?.category === '回答候補' && structured.target) {
+            this.shownCandidates.set(normalizeTerm(structured.target), Date.now());
+            this.shownCandidateNames.set(structured.target, Date.now());
+        }
         this.deliveredItems.add(key);
         if (target) this.deliveredTargets.add(target);
         // 要約の更新を待たずに通知済みとして記録する（要約の遅れによる重複指摘を防ぐ）
@@ -1356,7 +1369,7 @@ export class Relay {
                         answer = await this.live.ask(text, this.history.slice(-RECENT_LINES), this.state.toPromptText(), item => {
                             delivered = true;
                             cards.onItem(item);
-                        }, { earlier, onHead: cards.onHead });
+                        }, { earlier, recentCandidates: this.recentCandidates(), onHead: cards.onHead });
                         succeeded = true;
                         break;
                     } catch (error) {
