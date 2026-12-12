@@ -14,6 +14,28 @@ import com.google.android.gms.wearable.CapabilityClient
 import com.google.android.gms.wearable.Wearable
 import java.util.concurrent.ExecutionException
 
+internal fun buildWatchFeedback(
+    recording: Boolean,
+    busy: Boolean,
+    result: SessionResult?,
+    recordingStartedAtMillis: Long?,
+    notificationSettings: NotificationSettings = NotificationSettings(),
+): WatchFeedback {
+    val discrimination = result?.feedbackEntries()
+        ?.lastOrNull { !it.pending && it.category?.isAlert == true && notificationSettings.allows(it) }
+    val balance = result?.warning?.detail()
+        ?.takeIf { notificationSettings.allows(FeedbackItem(FeedbackCategory.Warning, it, subcategory = SUBCATEGORY_BALANCE)) }
+    return WatchFeedback(
+        speakers = result?.speakers.orEmpty().map { WatchSpeaker(speakerName(it.id), it.share, isSelf = it.id == 0) },
+        warning = discrimination?.displayText() ?: balance,
+        discriminationWarning = discrimination != null,
+        recordingStartedAtMillis = recordingStartedAtMillis,
+        recording = recording,
+        busy = busy,
+        recordingId = result?.id,
+    )
+}
+
 internal class WatchFeedbackPublisher(context: Context) {
     private val client by lazy { Wearable.getDataClient(context) }
     private val capabilities by lazy { Wearable.getCapabilityClient(context) }
@@ -31,19 +53,7 @@ internal class WatchFeedbackPublisher(context: Context) {
         recordingStartedAtMillis: Long?,
         notificationSettings: NotificationSettings = NotificationSettings(),
     ) {
-        val discrimination = result?.feedbackEntries()
-            ?.lastOrNull { !it.pending && it.category?.isAlert == true && notificationSettings.allows(it) }
-        val balance = result?.warning?.detail()
-            ?.takeIf { notificationSettings.allows(FeedbackItem(FeedbackCategory.Warning, it, subcategory = SUBCATEGORY_BALANCE)) }
-        val feedback = WatchFeedback(
-            speakers = result?.speakers.orEmpty().map { WatchSpeaker(speakerName(it.id), it.share, isSelf = it.id == 0) },
-            warning = discrimination?.displayText() ?: balance,
-            discriminationWarning = discrimination != null,
-            recordingStartedAtMillis = recordingStartedAtMillis,
-            recording = recording,
-            busy = busy,
-            recordingId = result?.id,
-        )
+        val feedback = buildWatchFeedback(recording, busy, result, recordingStartedAtMillis, notificationSettings)
         val recordingId = feedback.recordingId.takeIf { recording }
         if (recordingId != activeRecordingId) {
             activeRecordingId = recordingId

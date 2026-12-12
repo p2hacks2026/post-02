@@ -133,13 +133,14 @@ internal fun mergeFeedback(
     return merged
 }
 
-/** 設定画面の通知のオン・オフ。全体がオフなら会話中の通知を出さない。カテゴリごとに4つ。 */
+/** 設定画面の通知のオン・オフ。全体がオフなら会話中の通知を出さない。カテゴリごとに4つと、オフにしたサブジャンル。 */
 internal data class NotificationSettings(
     val enabled: Boolean = true,
     val glossary: Boolean = true,
     val answerHint: Boolean = true,
     val slip: Boolean = true,
     val warning: Boolean = true,
+    val disabledSubcategories: Set<String> = emptySet(),
 ) {
     fun isOn(group: FeedbackCategory) = when (group) {
         FeedbackCategory.Glossary -> glossary
@@ -148,6 +149,9 @@ internal data class NotificationSettings(
         FeedbackCategory.Warning -> warning
     }
 
+    fun isOn(group: FeedbackCategory, subcategory: String): Boolean =
+        subcategory !in group.subcategories || subcategory !in disabledSubcategories
+
     fun with(group: FeedbackCategory, on: Boolean) = when (group) {
         FeedbackCategory.Glossary -> copy(glossary = on)
         FeedbackCategory.AnswerHint -> copy(answerHint = on)
@@ -155,15 +159,27 @@ internal data class NotificationSettings(
         FeedbackCategory.Warning -> copy(warning = on)
     }
 
-    fun allows(item: FeedbackItem) = enabled && isOn(item.group)
+    fun with(group: FeedbackCategory, subcategory: String, on: Boolean): NotificationSettings {
+        if (subcategory !in group.subcategories) return this
+        val next = if (on) disabledSubcategories - subcategory else disabledSubcategories + subcategory
+        return copy(disabledSubcategories = next)
+    }
+
+    fun allows(item: FeedbackItem): Boolean {
+        if (!enabled || !isOn(item.group)) return false
+        val category = item.category ?: return true
+        val sub = item.subcategory ?: return true
+        return isOn(category, sub)
+    }
 
     /** 保存する値。旧形式のキー（[KEY_INAPPROPRIATE]）は含めない。 */
-    fun toStored(): Map<String, Boolean> = mapOf(
+    fun toStored(): Map<String, Any> = mapOf(
         KEY_NOTIFICATIONS to enabled,
         KEY_GLOSSARY to glossary,
         KEY_ANSWER_HINT to answerHint,
         KEY_SLIP to slip,
         KEY_WARNING to warning,
+        KEY_DISABLED_SUBCATEGORIES to disabledSubcategories,
     )
 
     companion object {
@@ -172,6 +188,7 @@ internal data class NotificationSettings(
         const val KEY_ANSWER_HINT = "notify_answer_hint"
         const val KEY_SLIP = "notify_slip"
         const val KEY_WARNING = "notify_warning"
+        const val KEY_DISABLED_SUBCATEGORIES = "notify_disabled_subcategories"
 
         /** 旧グループ「不適切な発言」（失言・敬語）。 */
         const val KEY_INAPPROPRIATE = "notify_inappropriate"
@@ -184,12 +201,18 @@ internal data class NotificationSettings(
             fun flag(key: String, default: Boolean = true) = stored[key] as? Boolean ?: default
             val legacy = KEY_SLIP !in stored
             val inappropriate = flag(KEY_INAPPROPRIATE)
+            val knownSubcategories = FeedbackCategory.entries.flatMapTo(HashSet()) { it.subcategories }
+            val disabledSubcategories = (stored[KEY_DISABLED_SUBCATEGORIES] as? Set<*>)
+                ?.filterIsInstance<String>()
+                ?.filterTo(HashSet()) { it in knownSubcategories }
+                ?: emptySet()
             return NotificationSettings(
                 enabled = flag(KEY_NOTIFICATIONS),
                 glossary = flag(KEY_GLOSSARY),
                 answerHint = if (legacy) flag(KEY_GLOSSARY) else flag(KEY_ANSWER_HINT),
                 slip = if (legacy) inappropriate else flag(KEY_SLIP),
                 warning = if (legacy) flag(KEY_WARNING) && inappropriate else flag(KEY_WARNING),
+                disabledSubcategories = disabledSubcategories,
             )
         }
     }
