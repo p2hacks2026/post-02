@@ -113,6 +113,7 @@ const SYSTEM_PROMPT = `会話の文字起こしを読み、「今回の発言」
 - 1候補につき1要素とし、答えが複数ありうる質問（好きな曲、おすすめなど）では2〜3件出す。target: 候補（例: キャラクター名）。message: 答えるときに使える特徴や根拠。
 - 好きなもの・おすすめを聞く質問（「好きな曲は」「曲好きとか」「どのキャラが好き」）は、答えが複数ありうる質問として2〜3件出す。
 - 答えが1つに決まる事実の質問（例:「長岡亮介って何の楽器弾いてる？」→ ギター、「〜の出身地は？」）は、正しい1件だけを出す。件数をそろえるために、質問の対象とは別の人物（例: 同じバンドの他のメンバー）の答えを出さない。
+- 文字起こしでは、1つの質問が2行に分かれることがある（例:「何の楽器」「弾いてるかわかる」）。疑問詞と聞きたいものがそろった行は、続きの行を待たずに質問として扱う。
 - 文字起こしには「？」が付かないことがある。「曲好きとか」「どれが好き」「〜は」のように相手に尋ねる形なら、「？」がなくても質問として扱い、直前の行から何についての質問かを補う（例: amazarashi の話題で「曲好きとか」→ amazarashi の曲名を候補にする）。
 - 好みを聞く質問でも、作品・人物・物事の知識が答えに必要なら対象とする（例:「ワンピースのキャラで誰が好き？」→ キャラクター名と特徴）。
 - 誘い、予定、近況など、知識がなくても本人が自分で判断して答えられる質問は対象外（例:「明日いっしょにご飯行かない？」）。
@@ -148,7 +149,7 @@ const SYSTEM_PROMPT = `会話の文字起こしを読み、「今回の発言」
 【途中の発言】
 - 「今回の発言」の代わりに「途中の発言」が付くことがある。文はまだ続いており、文末までは届いていない。この場合は用語解説と回答候補だけを判定し、失言・敬語は出さない。
 - 途中でも、語として言い終わっている語（末尾の言いかけの数文字は無視してよい）や、質問として成立している発言は、文末を待たずにすぐ出す。続きを見てから出そうと保留しない。
-- 質問がまだ言い終わっていない（例:「ジャンヌ・ダルクは」で止まっていて、何を聞くのかが分からない）場合は、回答候補を推測で出さない。
+- 質問は、述語まで届いていなくても、疑問詞と聞きたいもの（「何の楽器」「どこの国」「誰の曲」）がそろっていれば、続きを待たずにすぐ回答候補を出す（例: 長岡亮介の話題で「何の楽器」→ ギター）。何を聞くのか分からない場合（例:「ジャンヌ・ダルクは」で止まっている）だけ、推測で出さない。
 - 末尾で言いかけの語（例: ブラッククローバーの話題で「ブラッククロー」）は、話題や文脈から何の語か確信できるなら、完全な語に補って target に書き、heard に言いかけの表記を書いて、すぐ出す。補う語は、聞こえた文字の続きとして自然なものに限る（「ペトロール」を「PEDRO」のような別の語にしない）。確信できない言いかけは出さない（「特定できない」といった解説は書かない）。補った語は実在する正しい表記にする（「呪術廻廻」のように文字を重ねない）。
 - 文末で意味が変わる可能性は考えなくてよい。変わった場合は文末の判定で追加される。
 - 「すでに出した指摘」が付くことがある。これは同じ発言の途中で出した指摘で、同じ内容は出さない。文末まで届いて意味が変わり、別の解説や答えが必要になった場合だけ追加で出す。
@@ -1061,7 +1062,7 @@ export class Relay {
                 }
                 created.add(id);
                 this.pendingCards.set(key, id);
-                this.emitCard({ id, category, target, message: '', pending: true, heard: String(head.heard ?? '').trim() }, head.timing);
+                this.emitCard({ id, category, target, message: '', pending: true, heard: String(head.heard ?? '').trim() }, head.timing && { ...head.timing, lineText: lines[Number(head.line) - 1]?.text });
             },
             onItem: item => {
                 if (item && typeof item === 'object' && skipped.has(item.index)) return null;
@@ -1181,7 +1182,11 @@ export class Relay {
         if (!this.config.lagLog || !card.target) return;
         const state = card.pending ? '保留' : previous ? '完成' : '完成(先出しなし)';
         const keys = [card.heard, card.target].filter(Boolean);
-        const first = this.heardLog.find(entry => keys.some(key => entry.text.includes(key)));
+        // 回答候補は、答えの語が会話の前の方に出ていることがあるので、質問の行（判定に使った本文）が届いた時刻から測る
+        const question = card.category === '回答候補' && timing?.lineText ? normalizeTerm(timing.lineText) : '';
+        const first = question
+            ? this.heardLog.find(entry => normalizeTerm(entry.text) === question) ?? this.heardLog.find(entry => question.startsWith(normalizeTerm(entry.text)) && entry.text)
+            : this.heardLog.find(entry => keys.some(key => entry.text.includes(key)));
         const now = Date.now();
         const lag = first ? `${((now - first.at) / 1000).toFixed(2)}s` : '?';
         // 内訳: 語が聞こえてから AI に送るまで ＋ 送ってから target が届くまで（うち最初の応答まで）
@@ -1217,7 +1222,7 @@ export class Relay {
         if (structured) {
             const cardId = id ?? this.nextCardId();
             if (target && this.pendingCards.get(target) === cardId) this.pendingCards.delete(target);
-            this.emitCard({ id: cardId, ...structured, pending: false, heard: String(item.heard ?? '').trim() }, item.timing);
+            this.emitCard({ id: cardId, ...structured, pending: false, heard: String(item.heard ?? '').trim() }, item.timing && { ...item.timing, lineText: lines[Number(item.line) - 1]?.text });
             // 一度出した解説は、同じ会話の中で再利用する
             if (structured.category === '用語解説' && target) {
                 this.explanations.set(target, { target: structured.target, message: structured.message, topic: String(item.topic ?? ''), keys: [], source: 'delivered' });

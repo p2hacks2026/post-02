@@ -98,10 +98,13 @@ for (let run = 1; run <= repeat; run++) {
         const first = card.category === '回答候補' ? null : heard.find(entry => key && normalize(entry.text).includes(key));
         if (!first) {
             if (card.category === '回答候補') {
-                const end = heard.filter(entry => entry.end && entry.at <= card.first).at(-1);
+                // 質問の行（判定に使った本文）が届いた時刻から測る。分からなければ、カードより前の最後の文末から
+                const lineText = normalize(timings.get(id)?.lineText ?? '');
+                const end = (lineText && heard.find(entry => normalize(entry.text) === lineText))
+                    || heard.filter(entry => entry.end && entry.at <= card.first).at(-1);
                 if (end && !candidateShown.some(value => value.end === end)) {
                     candidateShown.push({ end, lag: (card.first - end.at) / 1000 });
-                    console.log(`  ${((card.first - end.at) / 1000).toFixed(2).padStart(6)}s 表示（質問の文末から） 回答候補：${card.target}`);
+                    console.log(`  ${((card.first - end.at) / 1000).toFixed(2).padStart(6)}s 表示（質問の行が届いてから） 回答候補：${card.target}`);
                 }
                 continue;
             }
@@ -133,4 +136,4 @@ console.log(`\n表示（保留中を含む）: ${summary(firstShown)}`);
 console.log(`完成: ${summary(completed)}`);
 const median = values => pct([...values].sort((a, b) => a - b), 0.5).toFixed(2);
 console.log(`内訳（表示の中央値）: 送るまで ${median(waits)}s ＋ AI ${median(aiTimes)}s（うち最初の応答 ${median(firstTokens)}s）`);
-console.log(`回答候補（質問の文末から最初の1件）: ${summary(candidateShown.map(value => value.lag))}`);
+console.log(`回答候補（質問の行が届いてから最初の1件）: ${summary(candidateShown.map(value => value.lag))}`);
