@@ -137,6 +137,7 @@ internal fun ConversationScreen(
     updateNotificationSettings: (NotificationSettings) -> Unit = {},
     updateServerUrl: (String) -> String? = { null },
     appendVoice: () -> Unit = { start(true) },
+    deleteVoice: () -> Unit = {},
     selectSelfSpeaker: (String) -> Unit = {},
 ) {
     var selectedLogId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -292,6 +293,7 @@ internal fun ConversationScreen(
             state = state,
             onRecord = { start(true) },
             onAppendVoice = appendVoice,
+            onDelete = deleteVoice,
             onStop = stop,
             onDismiss = { showVoiceSheet = false },
         )
@@ -947,9 +949,22 @@ private fun VoiceRegistrationSheet(
     state: SessionUiState,
     onRecord: () -> Unit,
     onAppendVoice: () -> Unit,
+    onDelete: () -> Unit,
     onStop: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    var confirmDelete by rememberSaveable { mutableStateOf(false) }
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("登録した声を削除しますか？") },
+            text = { Text("削除すると、会話を始める前に声の登録が必要になります。") },
+            confirmButton = {
+                TextButton(onClick = { confirmDelete = false; onDelete() }) { Text("削除する") }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("キャンセル") } },
+        )
+    }
     val enrolling = state.enrolling && state.phase.busy
     val busy by rememberUpdatedState(state.phase.busy)
     val sheetState = rememberModalBottomSheetState(
@@ -1046,8 +1061,13 @@ private fun VoiceRegistrationSheet(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    TextButton(onClick = onRecord) {
-                        Text("最初から登録し直す", color = AppPalette.Cream.copy(alpha = 0.8f), fontSize = 12.sp, fontFamily = LabelFont)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = onRecord) {
+                            Text("最初から登録し直す", color = AppPalette.Cream.copy(alpha = 0.8f), fontSize = 12.sp, fontFamily = LabelFont)
+                        }
+                        TextButton(onClick = { confirmDelete = true }) {
+                            Text("削除", color = AppPalette.Coral, fontSize = 12.sp, fontFamily = LabelFont)
+                        }
                     }
                     TextButton(onClick = onDismiss) {
                         Text("完了", color = AppPalette.Peach, fontSize = 13.sp, fontFamily = DisplayFont)

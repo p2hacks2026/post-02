@@ -81,6 +81,7 @@ class MainActivity : ComponentActivity() {
                         updateNotificationSettings = session::updateNotificationSettings,
                         updateServerUrl = session::updateServerUrl,
                         appendVoice = { start(enroll = true, appendVoice = true) },
+                        deleteVoice = { session.deleteVoice() },
                         selectSelfSpeaker = session::selectSelfSpeaker,
                     )
                     AnimatedVisibility(visible = launching, enter = EnterTransition.None, exit = fadeOut(tween(300))) {

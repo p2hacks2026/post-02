@@ -207,6 +207,15 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
         return voiceProfiles.getInt("$serverUrl#clips", 1).coerceAtLeast(1)
     }
 
+    /** 現在の接続先に登録した声のデータをすべて削除する。録音中は削除できないので false を返す。 */
+    fun deleteVoice(): Boolean {
+        if (state.value.phase.busy) return false
+        val serverUrl = state.value.serverUrl
+        voiceProfiles.edit().remove(serverUrl).remove("$serverUrl#clips").apply()
+        mutableState.update { it.copy(voiceRegistered = false, voiceClipCount = 0) }
+        return true
+    }
+
     /**
      * 接続先を変更する（debug ビルドのみ）。空欄は既定に戻す。成功時は null、失敗時は表示用のメッセージを返す。
      * 声の登録データは接続先ごとに保存しているため、登録状態も切り替える。
