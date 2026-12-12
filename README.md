@@ -80,7 +80,9 @@ muuunを利用することで、デート中にうまく会話ができないと
 スマートウォッチの画面  
 <img width="216" height="288" alt="image" src="https://github.com/user-attachments/assets/20c8d703-b923-4e63-886d-fc7ee25d9b82" />    
 スマホアプリ画面  
-<img width="216" height="468" alt="Screenshot_20261212_162112_CommunicationAssistant" src="https://github.com/user-attachments/assets/cb084be9-6edf-475a-9d18-65bee2dd31cd" />
+<img width="216" height="468" alt="Screenshot_20261212_162112_CommunicationAssistant" src="https://github.com/user-attachments/assets/cb084be9-6edf-475a-9d18-65bee2dd31cd" />  
+XRグラス画面  
+<img width="881" height="487" alt="image" src="https://github.com/user-attachments/assets/7eb3d8e5-872b-4d3e-8015-a5e9565c8d64" />
 
 ## 開発体制
 
