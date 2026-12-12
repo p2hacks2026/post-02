@@ -352,9 +352,14 @@ export function createBackend({
                         const item = String(answer ?? '').trim();
                         if (!item || item === 'なし') return;
                         console.log(`   ★ Gemini 回答 [${session.id}]: ${item}`);
-                        if (!session.feedback.includes(item)) {
+                        const entry = structured ? (meta?.id ? { id: meta.id, ...structured } : structured) : null;
+                        const existingIndex = meta?.id ? session.feedbackItems.findIndex(x => x.id === meta.id) : -1;
+                        if (existingIndex >= 0) {
+                            if (entry) session.feedbackItems[existingIndex] = entry;
+                            if (existingIndex < session.feedback.length) session.feedback[existingIndex] = item;
+                        } else if (!session.feedback.includes(item)) {
                             session.feedback.push(item);
-                            if (structured) session.feedbackItems.push(meta?.id ? { id: meta.id, ...structured } : structured);
+                            if (entry) session.feedbackItems.push(entry);
                         }
                         session.aiAnswer = item;   // 直近の検出も aiAnswer に残す（後方互換）
                     },

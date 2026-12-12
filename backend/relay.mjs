@@ -89,7 +89,7 @@ const SYSTEM_PROMPT = `会話の文字起こしを読み、「今回の発言」
 - line: 指摘のもとになった「今回の発言」の行の番号。
 - heard: 用語解説・回答候補で、target を文字起こしの表記から直したときだけ、発言中の実際の表記を書く。直さなかった場合と、失言・敬語は空文字。
 - target: 項目ごとの指定に従い、短く書く。
-- message: 1文で簡潔に書く。target の内容や判定項目名を繰り返さず、括弧書きの補足も付けない。
+- message: 1文で簡潔に書く（回答候補は項目ごとの形式に従う）。target の内容や判定項目名を繰り返さず、括弧書きの補足も付けない。
 - topic: 指摘が属する話題の id（会話の要約の【話題】にある場合のみ。なければ空文字）。
 
 【判定項目】
@@ -116,7 +116,7 @@ const SYSTEM_PROMPT = `会話の文字起こしを読み、「今回の発言」
 
 ■ 回答候補（相手の行のみ）
 相手からの質問のうち、作品・人物・物事などの知識があれば答えやすくなるものに、答えの候補を示す。該当する質問があれば必ず出す。
-- 1候補につき1要素とし、2〜3件出す。target: 候補（例: キャラクター名）。message: 答えるときに使える特徴や根拠。
+- 同一の質問・対象に対する回答候補は1要素（1枚のカード）にまとめる。target: 質問の対象や聞かれていること（例: VIVANTの好きな登場人物、山本由伸の武器、京都の見どころ）。message: 2〜3件の候補を「候補名: 特徴や根拠」の形式で改行区切りにして並べる（1文にまとめず、各候補を行ごとに書く。例:\n乃木憂助: 別班と商社マンの二面性を持つ主人公\n野崎守: 主人公を助ける公安の刑事\n柚木薫: バルカの病院で働く医師）。
 - 好みを聞く質問でも、作品・人物・物事の知識が答えに必要なら対象とする（例:「ワンピースのキャラで誰が好き？」→ キャラクター名と特徴）。
 - 誘い、予定、近況など、知識がなくても本人が自分で判断して答えられる質問は対象外（例:「明日いっしょにご飯行かない？」）。
 - 感想や同意を求めるだけの問いかけ、はい／いいえで答える経験や事実の確認も対象外（例:「難しくなかった？」「面白いよね？」「行ったことある？」「調べたことある？」「昨日の試合見た？」）。「ある／ない」「はい／いいえ」を候補にしない。
@@ -151,7 +151,7 @@ const SYSTEM_PROMPT = `会話の文字起こしを読み、「今回の発言」
 - 質問がまだ言い終わっていない（例:「ジャンヌ・ダルクは」で止まっていて、何を聞くのかが分からない）場合は、回答候補を推測で出さない。
 - 末尾で言いかけの語（例: ブラッククローバーの話題で「ブラッククロー」）は、話題や文脈から何の語か確信できるなら、完全な語に補って target に書き、heard に言いかけの表記を書いて、すぐ出す。確信できない言いかけは出さない（「特定できない」といった解説は書かない）。補った語は実在する正しい表記にする（「呪術廻廻」のように文字を重ねない）。
 - 文末で意味が変わる可能性は考えなくてよい。変わった場合は文末の判定で追加される。
-- 「すでに出した指摘」が付くことがある。これは同じ発言の途中で出した指摘で、同じ内容は出さない。文末まで届いて意味が変わり、別の解説や答えが必要になった場合だけ追加で出す。
+- 「すでに出した指摘」が付くことがある。これは同じ発言の途中で出した指摘で、同じ内容は出さない。回答候補をすでに出している場合も、同じ質問に対する言い換えの回答候補は出さない。文末まで届いて意味が変わり、別の解説や答えが必要になった場合だけ追加で出す。
 
 【引き直し】
 - 会話の要約の【アーカイブ】には、しばらく触れられていない古い話題の見出しだけが残っている。
@@ -866,7 +866,26 @@ function inQuestion(raw, lines, target) {
     const line = normalizeTerm(lines[Number(raw?.line) - 1]?.text);
     // 「AとBのどっち？」のように選択肢を挙げる質問は、質問に出た語が答えになる
     if (isChoiceQuestion(line)) return false;
+    // 「ワンピースの好きなキャラ」など質問の対象を表す複合的な見出しは許可し、質問中の単語そのものだけを弾く
+    if (isCandidateHeading(target)) return false;
     return matchable(word) && line.includes(word);
+}
+
+/** 回答候補の target が、単一の候補名ではなく質問の対象を表す見出しか（「〇〇の好きなキャラ」など）。 */
+function isCandidateHeading(target) {
+    return /[のをがはにでとや・、。？！\s]/.test(String(target ?? ''));
+}
+
+/** 2つの回答候補の target が同じ対象（「京都の見どころ」と「京都のおすすめスポット」など）を指しているか。 */
+function sharesCandidateSubject(a, b) {
+    const head = text => {
+        const s = String(text ?? '').trim();
+        const idx = s.search(/[のがはにでと]/);
+        return normalizeTerm(idx > 0 ? s.slice(0, idx) : s);
+    };
+    const left = head(a);
+    const right = head(b);
+    return Boolean(left && right) && matchable(left) && matchable(right) && (left === right || left.includes(right) || right.includes(left));
 }
 
 /** 選択肢を挙げて、どれかを尋ねる質問か。 */
@@ -981,6 +1000,8 @@ export class Relay {
         this.heldTerms = new Set();      // 途中結果の末尾にあったため保留している用語解説
         this.utteranceCounts = new Map(); // 話者ごとの発言の通し番号
         this.candidateCounts = new Map(); // 発言ごとに出した回答候補の数（同じ質問に MAX_CANDIDATES_PER_RUN 件まで）
+        this.candidateCards = new Map();  // utterance → { id, topic, at, fromPartial, items }（同じ質問の回答候補を1枚にまとめる）
+        this.candidateCardsByTopic = new Map(); // topic → entry（同じ話題への連続質問も1枚にまとめる）
     }
 
     async start() {
@@ -1169,6 +1190,8 @@ export class Relay {
         const held = new Map();     // 途中結果の末尾にあった語（言いかけかもしれない）。次の文字起こしで判断する
         const created = new Set();  // この判定で作った保留中カード
         const skipped = new Set();  // 出さないと決めた要素の番号（回答候補の上限を超えたもの）
+        const partial = Boolean(tail);
+        let runCandidates = 0;      // この判定回で届いた回答候補の件数
         const release = id => {
             if (created.has(id) && this.cards.get(id)?.pending) this.removeCard(id);
         };
@@ -1204,6 +1227,11 @@ export class Relay {
                     skipped.add(head.index);
                     return;
                 }
+                const existingCandidate = category === '回答候補' ? this.findCandidateEntry(utterance, target, head.topic) : null;
+                if (existingCandidate) {
+                    ids.set(head.index, existingCandidate.id);
+                    return;
+                }
                 const existing = this.pendingCards.get(key);
                 if (existing) {
                     ids.set(head.index, existing);
@@ -1212,6 +1240,11 @@ export class Relay {
                 const cached = category === '用語解説' ? this.explanations.get(key) : null;
                 const id = this.nextCardId();
                 ids.set(head.index, id);
+                if (category === '回答候補' && utterance) {
+                    const entry = { id, topic: String(head.topic ?? '').trim(), at: Date.now(), fromPartial: partial, items: [] };
+                    this.candidateCards.set(utterance, entry);
+                    if (entry.topic) this.candidateCardsByTopic.set(entry.topic, entry);
+                }
                 if (cached) {
                     this.deliver({ line: head.line, category, target: cached.target, message: cached.message, topic: cached.topic }, lines, id);
                     return;
@@ -1227,9 +1260,16 @@ export class Relay {
                     waiting.item = item;
                     return null;
                 }
+                if (item && typeof item === 'object' && item.category === '回答候補') runCandidates++;
+                const utterance = item && typeof item === 'object' ? (lines?.[Number(item.line) - 1]?.utterance ?? '') : '';
+                const existingCandidate = item && typeof item === 'object' && item.category === '回答候補'
+                    ? this.findCandidateEntry(utterance, item.target, item.topic) : null;
                 const id = item && typeof item === 'object'
-                    ? ids.get(item.index) ?? this.pendingCards.get(targetKey(item.category, item.target)) : undefined;
-                const delivered = this.deliver(item, lines, id);
+                    ? ids.get(item.index)
+                        ?? existingCandidate?.id
+                        ?? this.pendingCards.get(targetKey(item.category, item.target))
+                    : undefined;
+                const delivered = this.deliver(item, lines, id, { partial, runCandidates });
                 if (!delivered && id) release(id);
                 return delivered;
             },
@@ -1303,12 +1343,35 @@ export class Relay {
         this.callCard(visible);
     }
 
+    findCandidateEntry(utterance, target, topic) {
+        if (utterance && this.candidateCards.has(utterance)) return this.candidateCards.get(utterance);
+        const now = Date.now();
+        const normalizedTopic = String(topic ?? '').trim();
+        if (normalizedTopic) {
+            const byTopic = this.candidateCardsByTopic.get(normalizedTopic);
+            if (byTopic && now - byTopic.at < CANDIDATE_REPEAT_MS) return byTopic;
+        }
+        if (isCandidateHeading(target)) {
+            for (const entry of [...this.candidateCards.values()].reverse()) {
+                if (now - entry.at >= CANDIDATE_REPEAT_MS) continue;
+                if (entry.items.some(item => sharesCandidateSubject(item.target, target))) return entry;
+            }
+        }
+        return null;
+    }
+
     removeCard(id) {
         const card = this.cards.get(id);
         if (!card) return;
         this.cards.delete(id);
         if (card.target && this.pendingCards.get(targetKey(card.category, card.target)) === id) {
             this.pendingCards.delete(targetKey(card.category, card.target));
+        }
+        for (const [utterance, entry] of this.candidateCards) {
+            if (entry.id === id && entry.items.length === 0) this.candidateCards.delete(utterance);
+        }
+        for (const [topic, entry] of this.candidateCardsByTopic) {
+            if (entry.id === id && entry.items.length === 0) this.candidateCardsByTopic.delete(topic);
         }
         this.callCard({ id, removed: true });
     }
@@ -1409,25 +1472,60 @@ export class Relay {
      * 指摘を重複チェックして渡し先へ送る。item は { category, target, message }。互換のため、文字列（テストのモック等）も受け付ける。
      * @returns {string | null} 送った指摘の文面（送らなかったときは null）
      */
-    deliver(item, lines, id) {
+    deliver(item, lines, id, { partial = false, runCandidates = 1 } = {}) {
         if (item && typeof item === 'object' && !matchesSpeaker(item, lines)) return null;
         const structured = item && typeof item === 'object' ? normalizeItem(item) : null;
-        const key = structured ? formatFeedbackItem(structured) : String(item ?? '').trim();
-        if (!key || this.deliveredItems.has(key)) return null;
+        const rawKey = structured ? formatFeedbackItem(structured) : String(item ?? '').trim();
+        if (!rawKey || this.deliveredItems.has(rawKey)) return null;
         // 用語解説・失言・敬語は、同じ対象への言い回し違いの再指摘も出さない（回答候補は別の質問で同じ候補があり得るため除く）
         const target = structured?.target ? targetKey(structured.category, structured.target) : null;
         if (target && structured.category !== '回答候補' && this.deliveredTargets.has(target)) return null;
         if (structured?.target && this.isRedundant(structured.category, structured.target)) return null;
         if (structured?.category === '回答候補' && structured.target) this.shownCandidates.set(normalizeTerm(structured.target), Date.now());
-        this.deliveredItems.add(key);
+        this.deliveredItems.add(rawKey);
         if (target) this.deliveredTargets.add(target);
         // 要約の更新を待たずに通知済みとして記録する（要約の遅れによる重複指摘を防ぐ）
         if (structured) this.state.recordNotified({ ...structured, topic: item.topic });
+        let outStructured = structured;
+        let outKey = rawKey;
         let meta;
         if (structured) {
-            const cardId = id ?? this.nextCardId();
+            let cardId = id ?? this.nextCardId();
+            const utterance = lines?.[Number(item.line) - 1]?.utterance ?? '';
+            const topic = String(item.topic ?? '').trim();
+            if (structured.category === '回答候補' && (utterance || topic)) {
+                let entry = this.findCandidateEntry(utterance, structured.target, topic);
+                if (!entry) {
+                    entry = { id: cardId, topic, at: Date.now(), fromPartial: partial, items: [] };
+                }
+                if (utterance) this.candidateCards.set(utterance, entry);
+                if (topic) {
+                    entry.topic = topic;
+                    this.candidateCardsByTopic.set(topic, entry);
+                }
+                entry.at = Date.now();
+                cardId = entry.id;
+                // 既存のカードまたは新しいカードが見出し型のまとめカード（1回の判定で1件目）なら、重複連結せず新しい内容で置き換える
+                const replaceWithHeading = entry.items.length === 1 && runCandidates === 1
+                    && (isCandidateHeading(entry.items[0].target) || isCandidateHeading(structured.target))
+                    && (isCandidateHeading(structured.target) || (entry.fromPartial && !partial) || entry.items[0].target.includes(structured.target));
+                if (replaceWithHeading) {
+                    entry.items = [{ target: structured.target, message: structured.message }];
+                    entry.fromPartial = partial;
+                } else {
+                    entry.items.push({ target: structured.target, message: structured.message });
+                }
+                if (entry.items.length > 1) {
+                    outStructured = {
+                        category: structured.category,
+                        target: '',
+                        message: entry.items.map(x => (x.target ? `${x.target}: ${x.message}` : x.message)).join('\n'),
+                    };
+                    outKey = formatFeedbackItem(outStructured);
+                }
+            }
             if (target && this.pendingCards.get(target) === cardId) this.pendingCards.delete(target);
-            this.emitCard({ id: cardId, ...structured, pending: false, heard: String(item.heard ?? '').trim() }, item.timing);
+            this.emitCard({ id: cardId, ...outStructured, pending: false, heard: String(item.heard ?? '').trim() }, item.timing);
             // 一度出した解説は、同じ会話の中で再利用する
             if (structured.category === '用語解説' && target) {
                 this.explanations.set(target, { target: structured.target, message: structured.message, topic: String(item.topic ?? ''), keys: [], source: 'delivered' });
@@ -1435,9 +1533,9 @@ export class Relay {
             meta = { id: cardId };
         }
         Promise.resolve()
-            .then(() => this.onAnswer(key, structured ?? undefined, meta))
+            .then(() => this.onAnswer(outKey, outStructured ?? undefined, meta))
             .catch(error => console.error(`[回答処理エラー] ${error?.name ?? ''} ${error?.message ?? error}`.trim()));
-        return key;
+        return outKey;
     }
 
     async runWorker() {

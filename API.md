@@ -201,7 +201,7 @@ PCM 音声チャンクを 1 個送る。`sequence` は 0 から始まる連番�
 | `feedbackItems[].id` | string | カードの id（`c1`, `c2`, …）。保留中のカードは、本文が埋まると同じ `id` で更新される。旧サーバーの応答では省略される |
 | `feedbackItems[].pending` | boolean | 本文の生成待ちか。`pending=1` を付けた応答と SSE にだけ含まれ、保留中のカードは `message` が空文字。用語解説は `target` が先に分かる。通知・ウォッチ・グラスには出さない |
 | `feedbackItems[].category` | string | 判定項目名。`用語解説`（相手の発言中の語・話題の解説） / `回答候補`（相手からの質問への答えの候補） / `失言`（本人の発言） / `敬語`（本人の発言） のいずれか |
-| `feedbackItems[].target` | string | 指摘の対象。用語解説は語や話題、回答候補は候補、失言・敬語は該当発言の抜粋。旧サーバーの応答では省略される |
+| `feedbackItems[].target` | string | 指摘の対象。用語解説は語や話題、回答候補は質問の対象や候補（複数候補は1枚のカードにまとめる）、失言・敬語は該当発言の抜粋。旧サーバーの応答では省略される |
 | `feedbackItems[].message` | string | 指摘の説明（判定項目名と target は含まない） |
 | `speakers` | object[] | 話者別の統計（発話時間降順） |
 | `speakers[].speaker` | number | 話者番号。**0 = 本人（Self）**、1〜 = 他者 |
