@@ -42,7 +42,7 @@ muuun（読み方：みゅーん）
     - 暴言
   　  - 相手を傷つけるような発言をしたときに指摘とその理由を表示する
 - 話者ごとの発言時間の割合
-  - プロダクト利用者の発言時間が会話全体の70%以上を超えると通知する
+  - プロダクト利用者の発言時間が会話全体の70%以上を超えると通知する  
 これらの表示、通知をときどき確認しながら、会話を行う。
 
 ## 推しポイント
@@ -78,7 +78,9 @@ muuunを利用することで、デート中にうまく会話ができないと
 
 ## スクリーンショット
 スマートウォッチの画面  
-<img width="216" height="288" alt="image" src="https://github.com/user-attachments/assets/20c8d703-b923-4e63-886d-fc7ee25d9b82" />
+<img width="216" height="288" alt="image" src="https://github.com/user-attachments/assets/20c8d703-b923-4e63-886d-fc7ee25d9b82" />    
+スマホアプリ画面  
+<img width="216" height="468" alt="Screenshot_20261212_162112_CommunicationAssistant" src="https://github.com/user-attachments/assets/cb084be9-6edf-475a-9d18-65bee2dd31cd" />
 
 ## 開発体制
 
