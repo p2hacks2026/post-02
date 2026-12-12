@@ -188,6 +188,14 @@ class FeedbackCategoryTest {
     }
 
     @Test
+    fun demoModeIsOffByDefaultAndSurvivesStorage() {
+        assertEquals(false, NotificationSettings().demoMode)
+        assertEquals(false, NotificationSettings.fromStored(emptyMap<String, Boolean>()).demoMode)
+        val demo = NotificationSettings(demoMode = true)
+        assertEquals(demo, NotificationSettings.fromStored(demo.toStored()))
+    }
+
+    @Test
     fun filtersBySubcategoryAndRespectsParentCategorySwitch() {
         val abusive = FeedbackItem(FeedbackCategory.Slip, "攻撃的です。", "死ね", subcategory = "暴言")
         val discrimination = FeedbackItem(FeedbackCategory.Slip, "差別的です。", "表現", subcategory = "差別・偏見")

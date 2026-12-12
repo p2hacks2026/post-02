@@ -2027,3 +2027,15 @@ test('allows final line to emit デリカシー不足 when an incomplete partial
         { id: 'c2', category: '警告', subcategory: 'デリカシー不足', target: '太った？', message: '体型への指摘は控えめに。', pending: false },
     ]);
 });
+
+test('allSpeakers (demo mode) judges every speaker as both self and other even when the voice is registered', () => {
+    const normal = new Relay({ apiKey: 'test-key', selfIdentified: true });
+    assert.equal(normal.speakersIdentified, true);
+    assert.equal(speakerRole('S1', normal.speakersIdentified), 'other');
+    const demo = new Relay({ apiKey: 'test-key', selfIdentified: true, allSpeakers: true });
+    assert.equal(demo.speakersIdentified, false);
+    assert.equal(speakerRole('S1', demo.speakersIdentified), 'any');
+    assert.equal(speakerRole('本人', demo.speakersIdentified), 'any');
+    demo.remapSelfSpeakers(new Set(['S2']));
+    assert.equal(demo.speakersIdentified, false);
+});

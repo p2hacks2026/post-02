@@ -212,6 +212,9 @@ export const EARLY_SYSTEM_PROMPT = SYSTEM_PROMPT
 // 本人の声が未登録で「本人」ラベルが付かない場合に、リクエストへ添える
 const UNIDENTIFIED_SPEAKER_NOTE = '（話者について）本人の声が登録されていないため、どの話者が本人か分からない。「不明」を含むすべての行を、用語解説・回答候補では相手の行として、失言・警告では本人の行として判定する。「本人が先に使った語や話題」の扱いは適用しない。';
 
+// デモモード（allSpeakers）で、リクエストへ添える。「本人」ラベルの行も含めて、すべての行を両方の対象にする
+const ALL_SPEAKERS_NOTE = '（話者について）デモモード。話者のラベル（「本人」「不明」を含む）にかかわらず、すべての行を、用語解説・回答候補では相手の行として、失言・警告では本人の行として判定する。「本人」の行で出た語や話題も用語解説の対象にする。「本人が先に使った語や話題」の扱いは適用しない。';
+
 // 出力形式（Structured Outputs）。category は判定項目名と対応させる
 export const FEEDBACK_CATEGORIES = ['用語解説', '回答候補', '失言', '警告'];
 // アーカイブした話題の詳細をリアルタイム AI が要求するときのカテゴリ（利用者には通知しない）
@@ -739,6 +742,7 @@ function readConfig(overrides = {}) {
         earlyShortPrompt: process.env.EARLY_PROMPT === 'short',
         lagLog: process.env.LAG_LOG === '1',      // LAG_LOG=1 で、語が聞こえてからカードが出るまでの秒数をログに出す
         selfIdentified: false,   // 本人の声が登録され、発言に「本人」ラベルが付くか
+        allSpeakers: false,      // デモモード。声の登録にかかわらず、全員の発言を本人・相手の両方として判定する
         ...overrides,
     };
 }
@@ -772,9 +776,10 @@ function createClient(config) {
 }
 
 /** リアルタイム AI に送るプロンプト本文を組み立てる。 */
-export function buildRealtimePrompt(text, recentLines = [], summaryText = '', selfIdentified = true, { partial = false, earlier = [], recentCandidates = [] } = {}) {
+export function buildRealtimePrompt(text, recentLines = [], summaryText = '', selfIdentified = true, { partial = false, earlier = [], recentCandidates = [], allSpeakers = false } = {}) {
     const sections = [];
-    if (!selfIdentified) sections.push(UNIDENTIFIED_SPEAKER_NOTE);
+    if (allSpeakers) sections.push(ALL_SPEAKERS_NOTE);
+    else if (!selfIdentified) sections.push(UNIDENTIFIED_SPEAKER_NOTE);
     if (summaryText) sections.push(`（会話の要約）\n${summaryText}`);
     if (recentLines.length) sections.push(`（ここまでの会話）\n${recentLines.join('\n')}`);
     if (earlier.length) sections.push(`（すでに出した指摘）\n${earlier.join('\n')}`);
@@ -807,7 +812,7 @@ class RealtimeChannel {
      * onHead は各要素の target まで届いた時点で呼ぶ（保留中カードの先出し用）。item.index と head.index が同じ要素を指す。
      */
     async ask(text, recentLines = [], summaryText = '', onItem, { signal, partial = false, earlier = [], recentCandidates = [], onHead } = {}) {
-        const prompt = buildRealtimePrompt(text, recentLines, summaryText, this.config.selfIdentified, { partial, earlier, recentCandidates });
+        const prompt = buildRealtimePrompt(text, recentLines, summaryText, this.speakersIdentified, { partial, earlier, recentCandidates, allSpeakers: this.config.allSpeakers });
         const abort = new AbortController();
         const timing = { start: Date.now(), first: 0, heads: [] };   // LAG_LOG=1 のとき、判定の所要時間の内訳を出す
         const short = partial && this.config.earlyShortPrompt;   // 文の途中は、用語解説と回答候補だけの短い指示で速く返す
@@ -974,7 +979,7 @@ export class Relay {
      * @param {(answer: string, item?: {category: string, target?: string, message: string}) => void | Promise<void>} [options.onAnswer]
      *        回答の渡し先（answer は「カテゴリ：[対象]: 本文」、item は構造化された指摘）。省略すると画面に出し、OUTPUT_URL があればそこへ送る。
      * その他 apiKey / outputUrl / model / summaryModel / apiVersion / summaryIntervalMs / archiveAfterLines / archiveAfterMs で .env や既定値を上書きできる。
-     * selfIdentified は本人の声が登録済みかを示す。liveChannel / summaryChannel はテスト用の差し替え口。
+     * selfIdentified は本人の声が登録済みかを示す。allSpeakers を true にすると声の登録にかかわらず全話者を判定する（デモモード）。liveChannel / summaryChannel はテスト用の差し替え口。
      */
     constructor({ onAnswer, onCard, onTiming, onSummary, liveChannel, summaryChannel, ...overrides } = {}) {
         this.config = readConfig(overrides);
@@ -1105,6 +1110,11 @@ export class Relay {
         return this.summaryRunning;
     }
 
+    /** 本人を特定して話者ごとに判定を分けるか（デモモードでは常に分けない）。 */
+    get speakersIdentified() {
+        return this.config.selfIdentified && !this.config.allSpeakers;
+    }
+
     /** 声の照合に失敗した場合などに、以降の発言で本人を特定できるかを切り替える。 */
     setSelfIdentified(value) {
         this.config.selfIdentified = Boolean(value);
@@ -1115,7 +1125,7 @@ export class Relay {
         const set = selfLabels instanceof Set ? selfLabels : new Set(selfLabels ? [selfLabels] : []);
         this.config.selfIdentified = set.size > 0;
         const displayOf = raw => (set.has(raw) ? SELF_SPEAKER : speakerLabel(raw));
-        const roleOf = raw => (set.size === 0 ? 'any' : set.has(raw) ? 'self' : raw === UNKNOWN_SPEAKER ? 'unknown' : 'other');
+        const roleOf = raw => (set.size === 0 || this.config.allSpeakers ? 'any' : set.has(raw) ? 'self' : raw === UNKNOWN_SPEAKER ? 'unknown' : 'other');
 
         for (const item of this.pending) {
             const raw = item.rawSpeaker ?? item.speaker;
@@ -1152,7 +1162,7 @@ export class Relay {
         // 文が確定した。同じ話者の実行中の先行判定は止めず、遅れて届く用語解説・デリカシー不足だけ出す（回答候補は確定後の判定に任せる）
         this.earlyRuns.forEach(run => { if (run.speaker === label) run.superseded = true; });
         this.earlyBySpeaker.delete(label);
-        const role = speakerRole(String(speaker ?? ''), this.config.selfIdentified);
+        const role = speakerRole(String(speaker ?? ''), this.speakersIdentified);
         if (role === 'self') {
             this.selfLines.push(normalizeTerm(trimmed));
             if (this.selfLines.length > 200) this.selfLines.splice(0, this.selfLines.length - 200);
@@ -1230,7 +1240,7 @@ export class Relay {
         const trimmed = String(text ?? '').trim();
         const raw = String(speaker ?? '');
         if (!this.accepting || this.retryBlocked || !raw || trimmed.length < EARLY_MIN_CHARS) return;
-        const role = speakerRole(raw, this.config.selfIdentified);
+        const role = speakerRole(raw, this.speakersIdentified);
         if (role === 'self') this.selfPartial = normalizeTerm(trimmed);
         const label = speakerLabel(raw);
         this.releaseHeld(label, trimmed, false);

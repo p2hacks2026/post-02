@@ -52,8 +52,8 @@ private const val EVENTS_READ_TIMEOUT_MS = 10_000
 internal class HttpStatusException(val code: Int, message: String) : IllegalStateException(message)
 
 internal class SessionClient(private val baseUrl: String = DEFAULT_SERVER_URL) {
-    suspend fun start(enroll: Boolean, voiceProfile: String?) = request(
-        "POST", "/sessions?mode=${if (enroll) "enroll" else "microphone"}&$PENDING_QUERY",
+    suspend fun start(enroll: Boolean, voiceProfile: String?, allSpeakers: Boolean = false) = request(
+        "POST", "/sessions?mode=${if (enroll) "enroll" else "microphone"}&$PENDING_QUERY${if (allSpeakers && !enroll) "&allSpeakers=1" else ""}",
         voiceProfile?.let { JSONObject().put("voiceProfile", JSONArray(it)).toString().toByteArray() },
         contentType = "application/json",
     )
