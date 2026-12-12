@@ -1200,7 +1200,7 @@ test('streams pending cards over SSE and returns them only to clients that ask f
 
 test('skips terms the user said first, paraphrases of explained terms, and repeated or excess answer candidates', async t => {
     t.mock.method(console, 'log', () => {});
-    const shown = [];
+    const cards = new Map();
     const responses = [
         [{ line: 1, category: '用語解説', target: 'カイ二乗検定', message: '検定の一つ。' }],
         [{ line: 1, category: '用語解説', target: 'アンケートのカイ二乗検定', message: '言い換え。' }, { line: 1, category: '用語解説', target: '量子コンピュータ', message: '量子の計算機。' }],
@@ -1208,7 +1208,13 @@ test('skips terms the user said first, paraphrases of explained terms, and repea
         [{ line: 1, category: '回答候補', target: '候補1', message: '別の理由。' }, { line: 1, category: '回答候補', target: '候補5', message: '理由5。' }],
     ];
     const liveChannel = streamingLiveChannel(async text => text.includes('本人') ? [] : responses.shift() ?? []);
-    const relay = new Relay({ apiKey: 'test-key', selfIdentified: true, liveChannel, onAnswer: (_, item) => shown.push(`${item.category}:${item.target}`) });
+    const relay = new Relay({
+        apiKey: 'test-key',
+        selfIdentified: true,
+        liveChannel,
+        onCard: card => { if (!card.pending) cards.set(card.id, card); },
+        onAnswer() {},
+    });
     await relay.start();
     for (const [speaker, text] of [['S1', '一'], ['本人', '量子コンピュータの記事を読んでる'], ['S1', '二'], ['S1', '三'], ['S1', '四']]) {
         relay.onLine(speaker, text);
@@ -1216,7 +1222,12 @@ test('skips terms the user said first, paraphrases of explained terms, and repea
         await pause(80);
     }
     await relay.stop();
-    assert.deepEqual(shown, ['用語解説:カイ二乗検定', '回答候補:候補1', '回答候補:候補2', '回答候補:候補3', '回答候補:候補5']);
+    const settled = [...cards.values()].map(card => `${card.category}:${card.target || card.message}`);
+    assert.deepEqual(settled, [
+        '用語解説:カイ二乗検定',
+        '回答候補:候補1: 理由1。\n候補2: 理由2。\n候補3: 理由3。',
+        '回答候補:候補5',
+    ]);
 });
 
 test('holds a term at the end of a partial transcript until the next text shows the word is complete', async t => {
@@ -1263,19 +1274,34 @@ test('shows a term the AI completed from a word cut off at the end of a partial 
 
 test('limits answer candidates for one question across the early and final judgments', async t => {
     t.mock.method(console, 'log', () => {});
-    const shown = [];
+    const cards = new Map();
+    let updates = 0;
     const liveChannel = streamingLiveChannel(async (text, options) => options.partial
         ? [{ line: 1, category: '回答候補', target: 'アスタ', message: '主人公。' }, { line: 1, category: '回答候補', target: 'ユノ', message: 'ライバル。' }]
         : [{ line: 1, category: '回答候補', target: 'ノエル', message: '王族。' }, { line: 1, category: '回答候補', target: 'ヤミ', message: '団長。' }]);
-    const relay = new Relay({ apiKey: 'test-key', selfIdentified: true, liveChannel, onAnswer: (_, item) => shown.push(item.target) });
+    const relay = new Relay({
+        apiKey: 'test-key',
+        selfIdentified: true,
+        liveChannel,
+        onCard: card => {
+            if (!card.pending) {
+                cards.set(card.id, card);
+                updates++;
+            }
+        },
+        onAnswer() {},
+    });
     await relay.start();
     relay.onPartial('S1', 'ブラクロのキャラだと誰');
-    await waitUntil(() => shown.length === 2);
+    await waitUntil(() => updates === 2);
     relay.onLine('S1', 'ブラクロのキャラだと誰が好き？');
-    await waitUntil(() => shown.length >= 3);
+    await waitUntil(() => updates >= 3);
     await pause(50);
     await relay.stop();
-    assert.deepEqual(shown, ['アスタ', 'ユノ', 'ノエル']);
+    assert.equal(cards.size, 1);
+    const [card] = cards.values();
+    assert.equal(card.target, '');
+    assert.equal(card.message, 'アスタ: 主人公。\nユノ: ライバル。\nノエル: 王族。');
 });
 
 test('gives a partial judgment the confirmed lines that are still being judged or waiting', async t => {
@@ -1312,4 +1338,101 @@ test('uses a shorter instruction without the 失言 and 敬語 rules for partial
     assert.match(EARLY_SYSTEM_PROMPT, /■ 回答候補/);
     assert.match(EARLY_SYSTEM_PROMPT, /【途中の発言】/);
     assert.match(EARLY_SYSTEM_PROMPT, /【共通ルール】/);
+});
+
+test('groups multiple answer candidates for one question into a single card in HTTP state and SSE', async t => {
+    t.mock.method(console, 'log', () => {});
+    let relayOptions;
+    const request = await startServer(t, {
+        relayEnabled: true,
+        geminiApiKey: 'test-key',
+        streamAudio: () => ({ send() {}, close() {}, finish() {} }),
+        relayFactory: options => {
+            relayOptions = options;
+            return { async start() {}, onPartial() {}, onLine() {}, async stop() {} };
+        },
+    });
+
+    const { data: created } = await request('POST', '/sessions?mode=microphone');
+    const controller = new AbortController();
+    t.after(() => controller.abort());
+    const response = await fetch(`${request.root}/sessions/${created.id}/events`, { signal: controller.signal });
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = '';
+    const nextEvent = async () => {
+        while (!buffer.includes('\n\n')) buffer += (await reader.read()).value;
+        const [block] = buffer.split('\n\n', 1);
+        buffer = buffer.slice(block.length + 2);
+        if (block.startsWith(':')) return nextEvent();
+        const [, event] = /^event: (.+)$/m.exec(block);
+        const [, data] = /^data: (.+)$/m.exec(block);
+        return { event, data: JSON.parse(data) };
+    };
+    assert.equal((await nextEvent()).event, 'state');
+
+    // Relay と同じように、同じ id (c1) で1件目→統合後の2件目を送る
+    relayOptions.onCard({ id: 'c1', category: '回答候補', target: 'ルフィ', message: '', pending: true });
+    assert.deepEqual(await nextEvent(), { event: 'card', data: { id: 'c1', category: '回答候補', target: 'ルフィ', message: '', pending: true } });
+
+    relayOptions.onCard({ id: 'c1', category: '回答候補', target: 'ルフィ', message: '主人公。', pending: false });
+    relayOptions.onAnswer('回答候補：ルフィ:\n主人公。', { category: '回答候補', target: 'ルフィ', message: '主人公。' }, { id: 'c1' });
+    assert.deepEqual(await nextEvent(), { event: 'card', data: { id: 'c1', category: '回答候補', target: 'ルフィ', message: '主人公。', pending: false } });
+
+    relayOptions.onCard({ id: 'c1', category: '回答候補', target: '', message: 'ルフィ：主人公。\nゾロ：剣士。', pending: false });
+    relayOptions.onAnswer('回答候補：ルフィ：主人公。\nゾロ：剣士。', { category: '回答候補', target: '', message: 'ルフィ：主人公。\nゾロ：剣士。' }, { id: 'c1' });
+    assert.deepEqual(await nextEvent(), { event: 'card', data: { id: 'c1', category: '回答候補', message: 'ルフィ：主人公。\nゾロ：剣士。', pending: false } });
+
+    const { data: state } = await request('GET', `/sessions/${created.id}`);
+    assert.deepEqual(state.feedbackItems, [
+        { id: 'c1', category: '回答候補', target: '', message: 'ルフィ：主人公。\nゾロ：剣士。' },
+    ]);
+    assert.deepEqual(state.feedback, ['回答候補：ルフィ：主人公。\nゾロ：剣士。']);
+    controller.abort();
+});
+
+test('allows a combined answer candidate card whose target names the question topic', async t => {
+    t.mock.method(console, 'log', () => {});
+    const cards = [];
+    const liveChannel = streamingLiveChannel(async () => [
+        { line: 1, category: '回答候補', target: 'ワンピースの好きなキャラ', message: 'ルフィ（主人公）、ゾロ（剣士）。' },
+    ]);
+    const relay = new Relay({
+        apiKey: 'test-key',
+        selfIdentified: true,
+        liveChannel,
+        onCard: card => { if (!card.pending) cards.push(card); },
+        onAnswer() {},
+    });
+    await relay.start();
+    relay.onLine('S1', 'ワンピースの好きなキャラって誰？');
+    await waitUntil(() => cards.length === 1);
+    await relay.stop();
+    assert.equal(cards.length, 1);
+    assert.equal(cards[0].target, 'ワンピースの好きなキャラ');
+    assert.equal(cards[0].message, 'ルフィ（主人公）、ゾロ（剣士）。');
+});
+
+test('updates the same answer candidate card across consecutive utterances about the same subject', async t => {
+    t.mock.method(console, 'log', () => {});
+    const cards = new Map();
+    const liveChannel = streamingLiveChannel(async text => text.includes('どこがよかった')
+        ? [{ line: 1, category: '回答候補', target: '京都のおすすめスポット', message: '清水寺、金閣寺、伏見稲荷大社。' }]
+        : [{ line: 1, category: '回答候補', target: '京都の見どころ', message: '歴史的な寺社仏閣。' }]);
+    const relay = new Relay({
+        apiKey: 'test-key',
+        selfIdentified: true,
+        liveChannel,
+        onCard: card => { if (!card.pending) cards.set(card.id, card); },
+        onAnswer() {},
+    });
+    await relay.start();
+    relay.onLine('S1', '京都って行ったことある？');
+    await waitUntil(() => cards.size === 1);
+    relay.onLine('S1', 'どこがよかった？');
+    await waitUntil(() => [...cards.values()][0]?.target === '京都のおすすめスポット');
+    await relay.stop();
+    assert.equal(cards.size, 1);
+    const [card] = cards.values();
+    assert.equal(card.target, '京都のおすすめスポット');
+    assert.equal(card.message, '清水寺、金閣寺、伏見稲荷大社。');
 });
