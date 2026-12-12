@@ -309,7 +309,7 @@ private fun ConversationCard(
 ) {
     Surface(
         onClick = onClick,
-        modifier = Modifier.fillMaxWidth().heightIn(min = 88.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 96.dp),
         shape = PanelShape,
         color = AppPalette.Cream,
         contentColor = AppPalette.Navy,
@@ -317,19 +317,22 @@ private fun ConversationCard(
         shadowElevation = 4.dp,
     ) {
         // 左上に小さく日時、その下に要約 AI が付けた短いタイトル（無ければ日時だけ）
-        Column(
-            Modifier.padding(horizontal = 26.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
+        // タイトルは日時の下の残りの高さで縦中央に置き、カードの上下の余白をそろえる
+        Column(Modifier.padding(start = 26.dp, end = 26.dp, top = 12.dp, bottom = 16.dp)) {
             Text(date, fontSize = 12.sp, lineHeight = 15.sp, fontFamily = LabelFont)
-            Text(
-                title ?: "会話の記録",
-                fontSize = 19.sp,
-                lineHeight = 23.sp,
-                fontFamily = DisplayFont,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Box(
+                Modifier.fillMaxWidth().weight(1f).padding(top = 6.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Text(
+                    title ?: "会話の記録",
+                    fontSize = 19.sp,
+                    lineHeight = 24.sp,
+                    fontFamily = DisplayFont,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
