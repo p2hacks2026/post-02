@@ -13,7 +13,7 @@ class WatchConversationService : WearableListenerService() {
         val command = WatchCommand.entries.firstOrNull { it.path == path } ?: return null
         val response = TaskCompletionSource<ByteArray>()
         Handler(Looper.getMainLooper()).post {
-            val reply = MainActivity.activeForWatch?.handleWatchCommand(command, request.decodeToString())
+            val reply = MainActivity.active?.handleWatchCommand(command, request.decodeToString())
                 ?: WatchCommandReply.OpenPhone
             response.setResult(reply.name.encodeToByteArray())
         }

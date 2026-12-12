@@ -25,10 +25,6 @@ import kotlinx.coroutines.withContext
 import kotlin.math.roundToLong
 import org.json.JSONException
 
-private const val KEY_NOTIFICATIONS = "notifications"
-private const val KEY_INAPPROPRIATE = "notify_inappropriate"
-private const val KEY_GLOSSARY = "notify_glossary"
-private const val KEY_WARNING = "notify_warning"
 
 internal const val REALTIME_PENDING_CHUNKS = 120
 internal const val BATCH_PENDING_CHUNKS = 30
@@ -69,7 +65,7 @@ internal data class SessionUiState(
         val retained = if (previous != null) feedback else emptyList()
         val expired = if (previous != null) expiredPending else emptySet()
         val newWarning = next.warning?.takeUnless { it.speaker == previous?.warning?.speaker }
-        val incoming = next.feedbackEntries() + listOfNotNull(newWarning?.let { FeedbackItem(FeedbackCategory.Balance, it.detail()) })
+        val incoming = next.feedbackEntries() + listOfNotNull(newWarning?.let { FeedbackItem(FeedbackCategory.Warning, it.detail(), subcategory = SUBCATEGORY_BALANCE) })
         return copy(result = next, feedback = mergeFeedback(retained, incoming, complete, expired), expiredPending = expired)
     }
 
@@ -92,16 +88,21 @@ internal data class ConversationLog(
     val feedback: List<FeedbackItem>,
 )
 
-private val mutableCurrent = MutableStateFlow<SessionViewModel?>(null)
-
 internal class SessionViewModel(application: Application) : AndroidViewModel(application) {
     companion object {
-        /** グラス専用画面が、操作画面と同じ会話状態を参照するための現在のセッション。 */
-        val current = mutableCurrent.asStateFlow()
+        private var shared: SessionViewModel? = null
+
+        /**
+         * スマホの画面にもグラス画面にも属さない、プロセスで1つの会話状態。
+         * どちらの画面が閉じても録音を続けられるよう、画面の ViewModel ストアには置かない。
+         */
+        fun of(application: Application): SessionViewModel =
+            synchronized(this) { shared ?: SessionViewModel(application).also { shared = it } }
     }
 
     private val notifications = FeedbackNotifications(application)
     private val watch = WatchFeedbackPublisher(application)
+    private var serviceRunning = false
     private val voiceProfiles = application.getSharedPreferences("voice_profiles", Context.MODE_PRIVATE)
     private val settings = application.getSharedPreferences("settings", Context.MODE_PRIVATE)
     private val serverUrls = ServerUrlStore(settings)
@@ -111,12 +112,7 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
             serverUrl = serverUrls.current,
             serverUrlEditable = SERVER_URL_EDITABLE,
             voiceRegistered = voiceProfiles.contains(serverUrls.current),
-            notificationSettings = NotificationSettings(
-                enabled = settings.getBoolean(KEY_NOTIFICATIONS, true),
-                inappropriate = settings.getBoolean(KEY_INAPPROPRIATE, true),
-                glossary = settings.getBoolean(KEY_GLOSSARY, true),
-                warning = settings.getBoolean(KEY_WARNING, true),
-            ),
+            notificationSettings = NotificationSettings.fromStored(settings.all),
         ),
     )
     val state = mutableState.asStateFlow()
@@ -125,7 +121,6 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
     private val pendingSeen = HashMap<String, Long>()
 
     init {
-        mutableCurrent.value = this
         scope.launch {
             while (true) {
                 delay(1_000)
@@ -134,6 +129,7 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
         }
         scope.launch {
             state.collect { snapshot ->
+                updateRecordingService(application, snapshot.phase.busy)
                 val recording = snapshot.phase == Phase.Recording && !snapshot.enrolling
                 watch.publish(
                     recording = recording,
@@ -146,13 +142,28 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
         }
     }
 
+    /** 会話中だけマイク用のフォアグラウンドサービスを動かし、画面が消えても録音を続ける。 */
+    private fun updateRecordingService(application: Application, busy: Boolean) {
+        if (busy == serviceRunning) return
+        serviceRunning = busy
+        runCatching {
+            if (busy) ConversationService.start(application) else ConversationService.stop(application)
+        }
+    }
+
     fun updateNotificationSettings(next: NotificationSettings) {
-        settings.edit()
-            .putBoolean(KEY_NOTIFICATIONS, next.enabled)
-            .putBoolean(KEY_INAPPROPRIATE, next.inappropriate)
-            .putBoolean(KEY_GLOSSARY, next.glossary)
-            .putBoolean(KEY_WARNING, next.warning)
-            .apply()
+        settings.edit().apply {
+            next.toStored().forEach { (key, value) ->
+                when (value) {
+                    is Boolean -> putBoolean(key, value)
+                    is Set<*> -> {
+                        val strings = value.filterIsInstanceTo(HashSet<String>())
+                        if (strings.isEmpty()) remove(key) else putStringSet(key, strings)
+                    }
+                }
+            }
+            remove(NotificationSettings.KEY_INAPPROPRIATE)
+        }.apply()
         mutableState.update { it.copy(notificationSettings = next) }
     }
 
@@ -274,11 +285,14 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
                     mutableState.update { it.withResult(result) }
                     if (!enroll && !stop.get() && result.status != "failed") {
                         val warning = result.warning?.takeIf {
-                            state.value.notificationSettings.allows(FeedbackItem(FeedbackCategory.Balance, it.detail()))
+                            state.value.notificationSettings.allows(FeedbackItem(FeedbackCategory.Warning, it.detail(), subcategory = SUBCATEGORY_BALANCE))
                         }
                         if (warning == null) {
                             notifiedSpeaker = null
-                        } else if (warning.speaker != notifiedSpeaker && notifications.post(warning.message())) {
+                        } else if (warning.speaker != notifiedSpeaker &&
+                            // 画面に警告が出ている間は通知を送らず、表示済みとして扱う。
+                            (VisibleScreens.any || notifications.post(warning.message()))
+                        ) {
                             notifiedSpeaker = warning.speaker
                         }
                     }
@@ -331,7 +345,6 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
     }
 
     override fun onCleared() {
-        if (mutableCurrent.value === this) mutableCurrent.value = null
         stopping?.set(true)
         scope.cancel()
         super.onCleared()
