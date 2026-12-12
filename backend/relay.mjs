@@ -153,19 +153,28 @@ const SYSTEM_PROMPT = `会話の文字起こしを読み、「今回の発言」
 - 実際に届いた発言だけを根拠にし、想像で補わない。
 `;
 
+// 文の途中の判定（用語解説と回答候補だけ）に使う短い指示。失言・敬語の規則を外して、AI が読む量を減らす
+export const EARLY_SYSTEM_PROMPT = SYSTEM_PROMPT
+    .replace(/■ 失言（本人の行のみ）[\s\S]*?(?=【会話の要約の使い方】)/, '')
+    .replace(/^- 失言・敬語: .*\n/m, '')
+    .replace(/^- 失言・敬語で迷った場合は指摘しない。\n/m, '')
+    .replace(/^- 話題として触れる、質問する、引用するだけの発言は失言にしない。.*\n/m, '')
+    .replace(/^- くだけた語尾、.*\n/m, '')
+    .replace('下記の判定項目に該当するもの', '下記の判定項目（用語解説・回答候補）に該当するもの');
+
 // 本人の声が未登録で「本人」ラベルが付かない場合に、リクエストへ添える
 const UNIDENTIFIED_SPEAKER_NOTE = '（話者について）本人の声が登録されていないため、どの話者が本人か分からない。「不明」を含むすべての行を、用語解説・回答候補では相手の行として、失言・敬語では本人の行として判定する。「本人が先に使った語や話題」の扱いは適用しない。';
 
 // 出力形式（Structured Outputs）。category は判定項目名と対応させる
 export const FEEDBACK_CATEGORIES = ['用語解説', '回答候補', '失言', '敬語'];
 
-const RESPONSE_SCHEMA = {
+const responseSchema = categories => ({
     type: Type.ARRAY,
     items: {
         type: Type.OBJECT,
         properties: {
             line: { type: Type.INTEGER },
-            category: { type: Type.STRING, format: 'enum', enum: FEEDBACK_CATEGORIES },
+            category: { type: Type.STRING, format: 'enum', enum: categories },
             heard: { type: Type.STRING },
             target: { type: Type.STRING },
             message: { type: Type.STRING },
@@ -174,7 +183,9 @@ const RESPONSE_SCHEMA = {
         required: ['line', 'category', 'target', 'message'],
         propertyOrdering: ['line', 'category', 'heard', 'target', 'message', 'topic'],
     },
-};
+});
+const RESPONSE_SCHEMA = responseSchema(FEEDBACK_CATEGORIES);
+const EARLY_RESPONSE_SCHEMA = responseSchema([...EARLY_CATEGORIES]);
 
 /** 従来の feedback / aiAnswer 向けの文字列表現（「カテゴリ：対象:」の後で改行して本文） */
 export function formatFeedbackItem({ category, target, message }) {
@@ -534,6 +545,8 @@ function readConfig(overrides = {}) {
         prefetch: process.env.PREFETCH === '1',
         // 先行判定に添える直近の発言数。少ないほど AI の最初の応答が速くなる（EARLY_RECENT_LINES で調整、既定は RECENT_LINES と同じ）
         earlyRecentLines: Number(process.env.EARLY_RECENT_LINES) || RECENT_LINES,   // PREFETCH=0 で解説の先読みを止める
+        // 文の途中の判定に短い指示を使う（EARLY_PROMPT=full で全項目の指示に戻す）
+        earlyShortPrompt: process.env.EARLY_PROMPT !== 'full',
         lagLog: process.env.LAG_LOG === '1',      // LAG_LOG=1 で、語が聞こえてからカードが出るまでの秒数をログに出す
         selfIdentified: false,   // 本人の声が登録され、発言に「本人」ラベルが付くか
         ...overrides,
@@ -606,10 +619,13 @@ class RealtimeChannel {
         const prompt = buildRealtimePrompt(text, recentLines, summaryText, this.config.selfIdentified, { partial, earlier });
         const abort = new AbortController();
         const timing = { start: Date.now(), first: 0, heads: [] };   // LAG_LOG=1 のとき、判定の所要時間の内訳を出す
+        const short = partial && this.config.earlyShortPrompt;   // 文の途中は、用語解説と回答候補だけの短い指示で速く返す
         if (onHead) {
             const handler = onHead;
             onHead = head => {
                 timing.heads.push(Date.now() - timing.start);
+                // 遅れの内訳（送るまで／AI の応答）の測定用。カードには出さない
+                Object.defineProperty(head, 'timing', { value: { askStart: timing.start, first: timing.first, partial }, enumerable: false });
                 handler(head);
             };
         }
@@ -619,9 +635,9 @@ class RealtimeChannel {
             model: this.config.model,
             contents: [{ role: 'user', parts: [{ text: prompt }] }],
             config: {
-                systemInstruction: SYSTEM_PROMPT,
+                systemInstruction: short ? EARLY_SYSTEM_PROMPT : SYSTEM_PROMPT,
                 responseMimeType: 'application/json',
-                responseSchema: RESPONSE_SCHEMA,
+                responseSchema: short ? EARLY_RESPONSE_SCHEMA : RESPONSE_SCHEMA,
                 abortSignal: abort.signal,
             },
         });
@@ -637,6 +653,7 @@ class RealtimeChannel {
                     const normalized = normalizeItem(raw);
                     if (!normalized) continue;
                     const item = { ...normalized, line: raw.line, topic: String(raw.topic ?? '').trim(), heard: String(raw.heard ?? '').trim(), index: raw[ITEM_INDEX] };
+                    Object.defineProperty(item, 'timing', { value: { askStart: timing.start, first: timing.first, partial }, enumerable: false });
                     items.push(item);
                     onItem?.(item);
                 }
@@ -645,7 +662,7 @@ class RealtimeChannel {
         try {
             await withTimeout(consume, REQUEST_TIMEOUT_MS, 'Gemini API から返事がありませんでした');
             if (this.config.lagLog) {
-                console.log(`[判定時間] ${partial ? '途中' : '確定'} 最初の応答 ${timing.first}ms / target ${timing.heads.join(',') || '-'}ms / 完了 ${Date.now() - timing.start}ms / 入力 ${prompt.length}字`);
+                console.log(`[判定時間] ${partial ? `途中${short ? '(短)' : ''}` : '確定'} 最初の応答 ${timing.first}ms / target ${timing.heads.join(',') || '-'}ms / 完了 ${Date.now() - timing.start}ms / 入力 ${prompt.length}字`);
             }
         } catch (error) {
             abort.abort();   // タイムアウト後に遅れて指摘が届かないよう、通信を打ち切る
@@ -805,9 +822,10 @@ export class Relay {
      * その他 apiKey / outputUrl / model / summaryModel / apiVersion / summaryIntervalMs で .env や既定値を上書きできる。
      * selfIdentified は本人の声が登録済みかを示す。liveChannel / summaryChannel はテスト用の差し替え口。
      */
-    constructor({ onAnswer, onCard, liveChannel, summaryChannel, prefetchChannel, ...overrides } = {}) {
+    constructor({ onAnswer, onCard, onTiming, liveChannel, summaryChannel, prefetchChannel, ...overrides } = {}) {
         this.config = readConfig(overrides);
         this.onAnswer = onAnswer ?? (answer => sendToApi(answer, this.config.outputUrl));
+        this.onTiming = onTiming;   // カードが最初に出たときの判定の内訳 (id, { askStart, first, partial })。測定ツール用
         this.onCard = onCard;       // カードの追加・更新・削除（{ id, category, target, message, pending } / { id, removed: true }）
         // 判定 AI を差し替えた（テストなど）ときは、先読みも明示されたときだけ使う
         this.prefetch = prefetchChannel ?? (this.config.prefetch && !liveChannel ? new PrefetchChannel(this.config) : null);
@@ -1074,7 +1092,7 @@ export class Relay {
                 }
                 created.add(id);
                 this.pendingCards.set(key, id);
-                this.emitCard({ id, category, target, message: '', pending: true, heard: String(head.heard ?? '').trim() });
+                this.emitCard({ id, category, target, message: '', pending: true, heard: String(head.heard ?? '').trim() }, head.timing);
             },
             onItem: item => {
                 if (item && typeof item === 'object' && skipped.has(item.index)) return null;
@@ -1150,10 +1168,11 @@ export class Relay {
     }
 
     /** カードを記録して onCard へ渡す。 */
-    emitCard(card) {
+    emitCard(card, timing) {
         const previous = this.cards.get(card.id);
         this.cards.set(card.id, { ...card, at: previous?.at ?? Date.now() });
-        this.logLag(card, previous);
+        this.logLag(card, previous, timing);
+        if (timing && !previous) this.onTiming?.(card.id, timing);   // 最初に出たときの判定の内訳（測定ツール用）
         const { heard, ...visible } = card;   // heard（直す前の表記）はログ用。カードには出さない
         this.callCard(visible);
     }
@@ -1183,13 +1202,18 @@ export class Relay {
     }
 
     /** LAG_LOG=1 のとき、語が初めて聞こえてからカードが出る（保留中・完成）までの秒数をログに出す。 */
-    logLag(card, previous) {
+    logLag(card, previous, timing) {
         if (!this.config.lagLog || !card.target) return;
         const state = card.pending ? '保留' : previous ? '完成' : '完成(先出しなし)';
         const keys = [card.heard, card.target].filter(Boolean);
         const first = this.heardLog.find(entry => keys.some(key => entry.text.includes(key)));
-        const lag = first ? `${((Date.now() - first.at) / 1000).toFixed(2)}s` : '?';
-        console.log(`[遅れ] ${lag} ${state} ${card.category}:${card.target}`);
+        const now = Date.now();
+        const lag = first ? `${((now - first.at) / 1000).toFixed(2)}s` : '?';
+        // 内訳: 語が聞こえてから AI に送るまで ＋ 送ってから target が届くまで（うち最初の応答まで）
+        const parts = timing && first && !previous
+            ? `（送るまで ${((timing.askStart - first.at) / 1000).toFixed(2)}s ＋ AI ${((now - timing.askStart) / 1000).toFixed(2)}s、最初の応答 ${(timing.first / 1000).toFixed(2)}s${timing.partial ? '、途中' : '、確定'}）`
+            : '';
+        console.log(`[遅れ] ${lag} ${state} ${card.category}:${card.target}${parts}`);
     }
 
     /**
@@ -1277,7 +1301,7 @@ export class Relay {
         if (structured) {
             const cardId = id ?? this.nextCardId();
             if (target && this.pendingCards.get(target) === cardId) this.pendingCards.delete(target);
-            this.emitCard({ id: cardId, ...structured, pending: false, heard: String(item.heard ?? '').trim() });
+            this.emitCard({ id: cardId, ...structured, pending: false, heard: String(item.heard ?? '').trim() }, item.timing);
             // 一度出した解説は、同じ会話の中で再利用する
             if (structured.category === '用語解説' && target) {
                 this.explanations.set(target, { target: structured.target, message: structured.message, topic: String(item.topic ?? ''), keys: [], source: 'delivered' });

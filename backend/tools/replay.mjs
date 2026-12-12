@@ -41,13 +41,18 @@ const summary = values => {
 const candidateShown = []; // 回答候補: 質問の文末が途中結果に届いてから、最初の候補が出るまで
 const firstShown = [];   // 保留中を含め、カードが最初に画面に出るまで
 const completed = [];    // 本文が埋まるまで
+const waits = [];        // 内訳: 語が届いてから AI に送るまで
+const aiTimes = [];      // 内訳: 送ってからカードが出るまで
+const firstTokens = [];  // 内訳: 送ってから AI の最初の応答まで
 for (let run = 1; run <= repeat; run++) {
     const heard = [];    // { at, text }
     const cards = new Map();
+    const timings = new Map();   // カード id → 最初に出したときの判定の内訳
     const log = (type, data) => jsonOut && appendFileSync(jsonOut, JSON.stringify({ at: new Date().toISOString(), run, type, ...data }) + '\n');
     const relay = new Relay({
         selfIdentified: script.some(line => line.speaker === '本人'),
         onAnswer: () => {},
+        onTiming: (id, timing) => timings.set(id, timing),
         onCard: card => {
             const now = Date.now();
             if (card.removed) {
@@ -86,7 +91,7 @@ for (let run = 1; run <= repeat; run++) {
     await sleep(3000);   // 遅れて届くカードを待つ
     await relay.stop().catch(error => console.error(error.message));
 
-    for (const card of cards.values()) {
+    for (const [id, card] of cards) {
         const key = normalize(card.target ?? '');
         const first = heard.find(entry => key && normalize(entry.text).includes(key));
         if (!first) {
@@ -103,8 +108,18 @@ for (let run = 1; run <= repeat; run++) {
         }
         const shown = (card.first - first.at) / 1000;
         firstShown.push(shown);
+        const timing = timings.get(id);
+        let parts = '';
+        if (timing) {
+            const wait = (timing.askStart - first.at) / 1000;
+            const ai = (card.first - timing.askStart) / 1000;
+            waits.push(wait);
+            aiTimes.push(ai);
+            firstTokens.push(timing.first / 1000);
+            parts = `（送るまで ${wait.toFixed(2)}s ＋ AI ${ai.toFixed(2)}s、${timing.partial ? '途中' : '確定'}）`;
+        }
         if (card.done) completed.push((card.done - first.at) / 1000);
-        console.log(`  ${shown.toFixed(2).padStart(6)}s 表示 / ${card.done ? `${((card.done - first.at) / 1000).toFixed(2)}s 完成` : '未完成'}  ${card.category}：${card.target}`);
+        console.log(`  ${shown.toFixed(2).padStart(6)}s 表示 / ${card.done ? `${((card.done - first.at) / 1000).toFixed(2)}s 完成` : '未完成'}  ${card.category}：${card.target}${parts}`);
     }
 }
 
@@ -114,4 +129,6 @@ function normalize(text) {
 
 console.log(`\n表示（保留中を含む）: ${summary(firstShown)}`);
 console.log(`完成: ${summary(completed)}`);
+const median = values => pct([...values].sort((a, b) => a - b), 0.5).toFixed(2);
+console.log(`内訳（表示の中央値）: 送るまで ${median(waits)}s ＋ AI ${median(aiTimes)}s（うち最初の応答 ${median(firstTokens)}s）`);
 console.log(`回答候補（質問の文末から最初の1件）: ${summary(candidateShown.map(value => value.lag))}`);

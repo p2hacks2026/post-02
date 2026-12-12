@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import test from 'node:test';
 import { setTimeout as pause } from 'node:timers/promises';
 import { BYTES_PER_SECOND, summarize, wav } from './analysis.mjs';
-import { ConversationState, JsonArrayStreamParser, RECENT_LINES, Relay, SUMMARY_LIMITS, buildRealtimePrompt, speakerRole } from './relay.mjs';
+import { ConversationState, EARLY_SYSTEM_PROMPT, JsonArrayStreamParser, RECENT_LINES, Relay, SUMMARY_LIMITS, buildRealtimePrompt, speakerRole } from './relay.mjs';
 import { createBackend, getBackendMode } from './server.mjs';
 import { openSpeechmatics } from './speechmatics.mjs';
 
@@ -1153,4 +1153,12 @@ test('gives a partial judgment the confirmed lines that are still being judged o
     release();
     await waitUntil(() => calls.filter(call => !call.partial).length === 2);   // 待っていた「知ってるよ」も判定してから止める
     await relay.stop();
+});
+
+test('uses a shorter instruction without the 失言 and 敬語 rules for partial judgments', () => {
+    assert.doesNotMatch(EARLY_SYSTEM_PROMPT, /■ 失言|■ 敬語|- 失言・敬語: /);
+    assert.match(EARLY_SYSTEM_PROMPT, /■ 用語解説/);
+    assert.match(EARLY_SYSTEM_PROMPT, /■ 回答候補/);
+    assert.match(EARLY_SYSTEM_PROMPT, /【途中の発言】/);
+    assert.match(EARLY_SYSTEM_PROMPT, /【共通ルール】/);
 });
