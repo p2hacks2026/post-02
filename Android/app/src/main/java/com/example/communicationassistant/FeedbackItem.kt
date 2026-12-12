@@ -145,6 +145,8 @@ internal data class NotificationSettings(
     val slip: Boolean = true,
     val warning: Boolean = true,
     val disabledSubcategories: Set<String> = emptySet(),
+    /** デモモード。声の登録にかかわらず、自分の声かどうかを問わず全員の発言を通知の対象にする（録音開始時にサーバーへ伝える）。 */
+    val demoMode: Boolean = false,
 ) {
     fun isOn(group: FeedbackCategory) = when (group) {
         FeedbackCategory.Glossary -> glossary
@@ -184,6 +186,7 @@ internal data class NotificationSettings(
         KEY_SLIP to slip,
         KEY_WARNING to warning,
         KEY_DISABLED_SUBCATEGORIES to disabledSubcategories,
+        KEY_DEMO_MODE to demoMode,
     )
 
     companion object {
@@ -193,6 +196,7 @@ internal data class NotificationSettings(
         const val KEY_SLIP = "notify_slip"
         const val KEY_WARNING = "notify_warning"
         const val KEY_DISABLED_SUBCATEGORIES = "notify_disabled_subcategories"
+        const val KEY_DEMO_MODE = "demo_mode"
 
         /** 旧グループ「不適切な発言」（失言・敬語）。 */
         const val KEY_INAPPROPRIATE = "notify_inappropriate"
@@ -217,6 +221,7 @@ internal data class NotificationSettings(
                 slip = if (legacy) inappropriate else flag(KEY_SLIP),
                 warning = if (legacy) flag(KEY_WARNING) && inappropriate else flag(KEY_WARNING),
                 disabledSubcategories = disabledSubcategories,
+                demoMode = flag(KEY_DEMO_MODE, default = false),
             )
         }
     }

@@ -738,6 +738,7 @@ function readConfig(overrides = {}) {
         earlyShortPrompt: process.env.EARLY_PROMPT === 'short',
         lagLog: process.env.LAG_LOG === '1',      // LAG_LOG=1 で、語が聞こえてからカードが出るまでの秒数をログに出す
         selfIdentified: false,   // 本人の声が登録され、発言に「本人」ラベルが付くか
+        allSpeakers: false,      // デモモード。声の登録にかかわらず、全員の発言を本人・相手の両方として判定する
         ...overrides,
     };
 }
@@ -806,7 +807,7 @@ class RealtimeChannel {
      * onHead は各要素の target まで届いた時点で呼ぶ（保留中カードの先出し用）。item.index と head.index が同じ要素を指す。
      */
     async ask(text, recentLines = [], summaryText = '', onItem, { signal, partial = false, earlier = [], recentCandidates = [], onHead } = {}) {
-        const prompt = buildRealtimePrompt(text, recentLines, summaryText, this.config.selfIdentified, { partial, earlier, recentCandidates });
+        const prompt = buildRealtimePrompt(text, recentLines, summaryText, this.speakersIdentified, { partial, earlier, recentCandidates });
         const abort = new AbortController();
         const timing = { start: Date.now(), first: 0, heads: [] };   // LAG_LOG=1 のとき、判定の所要時間の内訳を出す
         const short = partial && this.config.earlyShortPrompt;   // 文の途中は、用語解説と回答候補だけの短い指示で速く返す
@@ -973,7 +974,7 @@ export class Relay {
      * @param {(answer: string, item?: {category: string, target?: string, message: string}) => void | Promise<void>} [options.onAnswer]
      *        回答の渡し先（answer は「カテゴリ：[対象]: 本文」、item は構造化された指摘）。省略すると画面に出し、OUTPUT_URL があればそこへ送る。
      * その他 apiKey / outputUrl / model / summaryModel / apiVersion / summaryIntervalMs / archiveAfterLines / archiveAfterMs で .env や既定値を上書きできる。
-     * selfIdentified は本人の声が登録済みかを示す。liveChannel / summaryChannel はテスト用の差し替え口。
+     * selfIdentified は本人の声が登録済みかを示す。allSpeakers を true にすると声の登録にかかわらず全話者を判定する（デモモード）。liveChannel / summaryChannel はテスト用の差し替え口。
      */
     constructor({ onAnswer, onCard, onTiming, onSummary, liveChannel, summaryChannel, ...overrides } = {}) {
         this.config = readConfig(overrides);
@@ -1104,6 +1105,11 @@ export class Relay {
         return this.summaryRunning;
     }
 
+    /** 本人を特定して話者ごとに判定を分けるか（デモモードでは常に分けない）。 */
+    get speakersIdentified() {
+        return this.config.selfIdentified && !this.config.allSpeakers;
+    }
+
     /** 声の照合に失敗した場合などに、以降の発言で本人を特定できるかを切り替える。 */
     setSelfIdentified(value) {
         this.config.selfIdentified = Boolean(value);
@@ -1114,7 +1120,7 @@ export class Relay {
         const set = selfLabels instanceof Set ? selfLabels : new Set(selfLabels ? [selfLabels] : []);
         this.config.selfIdentified = set.size > 0;
         const displayOf = raw => (set.has(raw) ? SELF_SPEAKER : speakerLabel(raw));
-        const roleOf = raw => (set.size === 0 ? 'any' : set.has(raw) ? 'self' : raw === UNKNOWN_SPEAKER ? 'unknown' : 'other');
+        const roleOf = raw => (set.size === 0 || this.config.allSpeakers ? 'any' : set.has(raw) ? 'self' : raw === UNKNOWN_SPEAKER ? 'unknown' : 'other');
 
         for (const item of this.pending) {
             const raw = item.rawSpeaker ?? item.speaker;
@@ -1151,7 +1157,7 @@ export class Relay {
         // 文が確定した。同じ話者の実行中の先行判定は止めず、遅れて届く用語解説・デリカシー不足だけ出す（回答候補は確定後の判定に任せる）
         this.earlyRuns.forEach(run => { if (run.speaker === label) run.superseded = true; });
         this.earlyBySpeaker.delete(label);
-        const role = speakerRole(String(speaker ?? ''), this.config.selfIdentified);
+        const role = speakerRole(String(speaker ?? ''), this.speakersIdentified);
         if (role === 'self') {
             this.selfLines.push(normalizeTerm(trimmed));
             if (this.selfLines.length > 200) this.selfLines.splice(0, this.selfLines.length - 200);
@@ -1229,7 +1235,7 @@ export class Relay {
         const trimmed = String(text ?? '').trim();
         const raw = String(speaker ?? '');
         if (!this.accepting || this.retryBlocked || !raw || trimmed.length < EARLY_MIN_CHARS) return;
-        const role = speakerRole(raw, this.config.selfIdentified);
+        const role = speakerRole(raw, this.speakersIdentified);
         if (role === 'self') this.selfPartial = normalizeTerm(trimmed);
         const label = speakerLabel(raw);
         this.releaseHeld(label, trimmed, false);

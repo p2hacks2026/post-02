@@ -682,11 +682,25 @@ private fun SettingsScreen(
                     SettingsCard {}
                 }
                 Spacer(Modifier.height(11.dp))
-                SettingsCard {}
+                DemoModeCard(settings.demoMode) { onSettingsChange(settings.copy(demoMode = it)) }
                 Spacer(Modifier.height(11.dp))
                 SettingsCard {}
                 Spacer(Modifier.height(24.dp))
             }
+        }
+    }
+}
+
+// 発表デモ用。オンにすると、自分の声かどうかを問わず全員の発言に通知する（次の録音から有効）。
+@Composable
+private fun DemoModeCard(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    SettingsCard {
+        Row(Modifier.fillMaxSize().padding(start = 46.dp, end = 35.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("デモモード", fontSize = 19.sp, fontFamily = DisplayFont)
+                Text("全員の声に通知（次の録音から）", fontSize = 12.sp, fontFamily = LabelFont, color = AppPalette.Navy.copy(alpha = 0.6f))
+            }
+            Box(Modifier.toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)) { SettingsSwitch(checked) }
         }
     }
 }

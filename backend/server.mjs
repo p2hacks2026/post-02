@@ -383,6 +383,7 @@ export function createBackend({
             if (mode === 'microphone' && streamAudio && relayEnabled && geminiApiKey) {
                 session.relay = relayFactory({
                     selfIdentified: Boolean(identifiers),   // 声が未登録なら「本人」ラベルが付かない
+                    allSpeakers: searchParams.get('allSpeakers') === '1',   // デモモード: 全員の発言に通知する
                     onAnswer(answer, structured, meta) {
                         const item = String(answer ?? '').trim();
                         if (!item || item === 'なし') return;
