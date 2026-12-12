@@ -10,6 +10,16 @@
 
 プロジェクトの移動後に `Could not set process working directory` が表示された場合は、Android Studio の **File → Open** で `settings.gradle.kts` のあるフォルダを開き直し、Gradle の同期後に再ビルド。
 
+## 配布用 APK（リリース）
+
+`v*` タグの push または Actions の「Release APK」手動実行で、署名付きの `muuun.apk`（スマホ）と `muuun-wear.apk`（時計）をビルドして GitHub Releases に公開。必要な Secrets は `RELEASE_KEYSTORE_BASE64`・`RELEASE_KEYSTORE_PASSWORD`・`RELEASE_KEY_ALIAS`・`RELEASE_KEY_PASSWORD`。署名キーはコミットしない。
+
+```bash
+keytool -genkeypair -v -keystore release.jks -alias muuun -keyalg RSA -keysize 2048 -validity 10000
+base64 -w0 release.jks   # RELEASE_KEYSTORE_BASE64 に設定
+git tag v1.0.0 && git push origin v1.0.0
+```
+
 ## Wear OS での動作確認
 
 1. Wear OS の時計と Android スマホのペアリング。同じ署名で `app` と `wear` の debug APK を作成し、`app` はスマホ、`wear` は時計にインストール。

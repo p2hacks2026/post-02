@@ -34,11 +34,25 @@ android {
         buildConfigField("String", "SERVER_URL", "\"$productionServerUrl\"")
     }
 
+    // リリース署名。CI の Secrets から環境変数で受け取る。未設定のローカルビルドでは署名なし。
+    val releaseKeystore = System.getenv("RELEASE_KEYSTORE_PATH")?.takeIf { it.isNotEmpty() }
+    signingConfigs {
+        if (releaseKeystore != null) {
+            create("release") {
+                storeFile = file(releaseKeystore)
+                storePassword = System.getenv("RELEASE_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("RELEASE_KEY_ALIAS")
+                keyPassword = System.getenv("RELEASE_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         debug {
             buildConfigField("String", "SERVER_URL", "\"$debugServerUrl\"")
         }
         release {
+            if (releaseKeystore != null) signingConfig = signingConfigs.getByName("release")
             optimization {
                 enable = false
             }
