@@ -42,9 +42,10 @@ class MainActivity : ComponentActivity() {
 
     private val session by lazy { SessionViewModel.of(application) }
     private var enrollAfterPermission = false
+    private var appendVoiceAfterPermission = false
     private val glassDisplay by lazy { GlassDisplayLauncher(this) }
     private val microphonePermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) startWithNotifications(enrollAfterPermission)
+        if (granted) startWithNotifications(enrollAfterPermission, appendVoiceAfterPermission)
         if (!granted) session.microphoneDenied()
     }
     private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -54,6 +55,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enrollAfterPermission = savedInstanceState?.getBoolean("enrollAfterPermission") ?: false
+        appendVoiceAfterPermission = savedInstanceState?.getBoolean("appendVoiceAfterPermission") ?: false
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
@@ -73,7 +75,13 @@ class MainActivity : ComponentActivity() {
                 }
                 Box(Modifier.fillMaxSize()) {
                     ConversationScreen(
-                        state, ::start, session::stop, session::updateNotificationSettings, session::updateServerUrl,
+                        state,
+                        start = { enroll -> start(enroll, appendVoice = false) },
+                        stop = session::stop,
+                        updateNotificationSettings = session::updateNotificationSettings,
+                        updateServerUrl = session::updateServerUrl,
+                        appendVoice = { start(enroll = true, appendVoice = true) },
+                        selectSelfSpeaker = session::selectSelfSpeaker,
                     )
                     AnimatedVisibility(visible = launching, enter = EnterTransition.None, exit = fadeOut(tween(300))) {
                         LaunchScreen()
@@ -85,21 +93,23 @@ class MainActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putBoolean("enrollAfterPermission", enrollAfterPermission)
+        outState.putBoolean("appendVoiceAfterPermission", appendVoiceAfterPermission)
         super.onSaveInstanceState(outState)
     }
 
-    private fun start(enroll: Boolean) {
+    private fun start(enroll: Boolean, appendVoice: Boolean = false) {
         val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         if (!granted) {
             enrollAfterPermission = enroll
+            appendVoiceAfterPermission = appendVoice
             microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
         } else {
-            startWithNotifications(enroll)
+            startWithNotifications(enroll, appendVoice)
         }
     }
 
-    private fun startWithNotifications(enroll: Boolean) {
-        if (enroll || !requestNotificationPermission()) session.start(enroll)
+    private fun startWithNotifications(enroll: Boolean, appendVoice: Boolean = false) {
+        if (enroll || !requestNotificationPermission()) session.start(enroll, appendVoice)
     }
 
     private fun requestNotificationPermission(): Boolean {

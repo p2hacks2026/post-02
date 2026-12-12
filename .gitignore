@@ -384,3 +384,6 @@ crashlytics-build.properties
 
 # すずきが自分の環境でテスト用の音声を入れているフォルダ　間違ってコミットしないように除外しておきます
 /tools
+/backend/tools/audio/
+*.wav
+*.pcm

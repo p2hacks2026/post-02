@@ -6,6 +6,7 @@ import { BYTES_PER_SECOND, createWarningState, detectConversationWarnings, noteQ
 import { ARCHIVE_AFTER_LINES, ConversationState, EARLY_SYSTEM_PROMPT, JsonArrayStreamParser, RECENT_LINES, Relay, SUMMARY_LIMITS, buildRealtimePrompt, speakerRole } from './relay.mjs';
 import { createBackend, getBackendMode } from './server.mjs';
 import { openSpeechmatics } from './speechmatics.mjs';
+import { evaluateDiarization, parseTruth, parseWav } from './tools/benchmark-diarization.mjs';
 
 test('retries a failed Gemini send and drains the queued utterance before stopping', async t => {
     let calls = 0;
@@ -715,7 +716,7 @@ test('streams partial and final Japanese transcripts to Android before recording
         audio_format: { type: 'raw', encoding: 'pcm_s16le', sample_rate: 16000 },
         transcription_config: {
             language: 'ja', diarization: 'speaker', enable_partials: true, max_delay: 2,
-            speaker_diarization_config: { speaker_sensitivity: 0.8 },
+            speaker_diarization_config: { speaker_sensitivity: 0.8, prefer_current_speaker: true },
         },
     });
     await request('PUT', `${path}/audio/0`, Buffer.alloc(BYTES_PER_SECOND));
@@ -819,7 +820,8 @@ test('enrolls a single voice and marks only its matched transcript and stats as 
     const enrollPath = `/sessions/${enrollment.id}`;
     upstream.start();
     assert.equal(upstream.config.model, 'enhanced');
-    assert.deepEqual(upstream.config.speaker_diarization_config, { get_speakers: true });
+    assert.equal(upstream.config.max_delay, 4);
+    assert.deepEqual(upstream.config.speaker_diarization_config, { get_speakers: true, speaker_sensitivity: 0.3 });
     for (let i = 0; i < 5; i++) assert.equal((await request('PUT', `${enrollPath}/audio/${i}`, chunk)).code, 200);
     assert.equal((await request('POST', `${enrollPath}/finish`)).data.status, 'processing');
     upstream.emit({ message: 'EndOfTranscript' });
@@ -834,9 +836,12 @@ test('enrolls a single voice and marks only its matched transcript and stats as 
     const path = `/sessions/${conversation.data.id}`;
     upstream.start();
     assert.equal(upstream.config.model, 'enhanced');
-    assert.deepEqual(upstream.config.speaker_diarization_config.speakers, [
-        { label: 'Self', speaker_identifiers: ['test-profile'] },
-    ]);
+    assert.equal(upstream.config.max_delay, 2);
+    assert.deepEqual(upstream.config.speaker_diarization_config, {
+        speakers: [{ label: 'Self', speaker_identifiers: ['test-profile'] }],
+        speaker_sensitivity: 0.7,
+        prefer_current_speaker: true,
+    });
     await request('PUT', `${path}/audio/0`, chunk);
     const word = (speaker, content, start_time, end_time) => ({
         type: 'word', start_time, end_time, alternatives: [{ speaker, content }],
@@ -1503,4 +1508,212 @@ test('updates the same answer candidate card across consecutive utterances about
     const [card] = cards.values();
     assert.equal(card.target, '京都のおすすめスポット');
     assert.equal(card.message, '清水寺、金閣寺、伏見稲荷大社。');
+});
+
+test('applies Speechmatics diarization option overrides and env sensitivity', () => {
+    let sentConfig;
+    class MockSocket extends EventTarget {
+        readyState = WebSocket.OPEN;
+        bufferedAmount = 0;
+        send(data) {
+            if (typeof data === 'string') {
+                const message = JSON.parse(data);
+                if (message.message === 'StartRecognition') sentConfig = message.transcription_config;
+            }
+        }
+        close() {}
+    }
+
+    const previousEnv = process.env.SPEECHMATICS_SPEAKER_SENSITIVITY;
+    process.env.SPEECHMATICS_SPEAKER_SENSITIVITY = '0.65';
+    try {
+        let socket;
+        const stream = openSpeechmatics('test-key', { partial() {}, final() {}, complete() {}, error() {} }, class extends MockSocket {
+            constructor() {
+                super();
+                socket = this;
+            }
+        }, { identifiers: ['id-1'] });
+        socket.dispatchEvent(new Event('open'));
+        assert.equal(sentConfig.speaker_diarization_config.speaker_sensitivity, 0.65);
+        assert.equal(sentConfig.max_delay, 2);
+        stream.close();
+
+        const stream2 = openSpeechmatics('test-key', { partial() {}, final() {}, complete() {}, error() {} }, class extends MockSocket {
+            constructor() {
+                super();
+                socket = this;
+            }
+        }, {
+            identifiers: ['id-1', 'id-2'],
+            speakerSensitivity: 0.55,
+            maxDelay: 3,
+            preferCurrentSpeaker: true,
+            maxSpeakers: 3,
+        });
+        socket.dispatchEvent(new Event('open'));
+        assert.deepEqual(sentConfig, {
+            language: 'ja',
+            diarization: 'speaker',
+            enable_partials: true,
+            max_delay: 3,
+            model: 'enhanced',
+            speaker_diarization_config: {
+                speakers: [{ label: 'Self', speaker_identifiers: ['id-1', 'id-2'] }],
+                speaker_sensitivity: 0.55,
+                prefer_current_speaker: true,
+                max_speakers: 3,
+            },
+        });
+        stream2.close();
+    } finally {
+        if (previousEnv === undefined) delete process.env.SPEECHMATICS_SPEAKER_SENSITIVITY;
+        else process.env.SPEECHMATICS_SPEAKER_SENSITIVITY = previousEnv;
+    }
+});
+
+test('benchmark-diarization parses WAV, truth intervals, and evaluates self and other speaker accuracy', () => {
+    const pcm = Buffer.alloc(1600, 1);
+    const wavBytes = wav(pcm);
+    assert.deepEqual(parseWav(wavBytes), pcm);
+    assert.throws(() => parseWav(Buffer.from('not-a-wav')), /RIFF\/WAVE|WAV ファイルが不正/);
+
+    const truth = parseTruth(`
+        # コメント
+        0.0-4.0 Self
+        4.0-8.0 A
+        8.0-12.0 B
+    `);
+    assert.equal(truth.length, 3);
+    assert.deepEqual(parseTruth(JSON.stringify([{ start: 1, end: 2, speaker: 'Self' }])), [{ start: 1, end: 2, speaker: 'Self' }]);
+
+    const metrics = evaluateDiarization([
+        { speaker: 'Self', start: 0.0, end: 3.0 },
+        { speaker: 'S1', start: 3.0, end: 4.0 },
+        { speaker: 'S1', start: 4.0, end: 7.0 },
+        { speaker: 'Self', start: 7.0, end: 8.0 },
+        { speaker: 'S2', start: 8.0, end: 12.0 },
+    ], truth);
+    assert.equal(metrics.evaluated, true);
+    assert.equal(metrics.selfRecall, 0.75);
+    assert.equal(metrics.selfPrecision, 0.75);
+    assert.equal(metrics.falseNegativeSeconds, 1);
+    assert.equal(metrics.falsePositiveSeconds, 1);
+    assert.equal(metrics.otherSeparationAccuracy, 7 / 8);
+    assert.equal(metrics.speakerSwitches, 3);
+});
+
+test('allows manually switching the self speaker mid-conversation while preserving auto identification', async t => {
+    let upstream;
+    class MockSocket extends EventTarget {
+        readyState = WebSocket.OPEN;
+        bufferedAmount = 0;
+        constructor() {
+            super();
+            upstream = this;
+        }
+        send() {}
+        emit(message) { this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(message) })); }
+        start() {
+            this.dispatchEvent(new Event('open'));
+            this.emit({ message: 'RecognitionStarted' });
+        }
+        close() {}
+    }
+
+    const relayLines = [];
+    let relayInstance;
+    const request = await startServer(t, {
+        relayEnabled: true,
+        geminiApiKey: 'test-key',
+        relayFactory: options => {
+            const relay = new Relay({
+                ...options,
+                apiKey: 'test-key',
+                liveChannel: {
+                    async connect() {},
+                    async ask(text) {
+                        relayLines.push(text);
+                        return [];
+                    },
+                    close() {},
+                },
+                summaryChannel: { async summarize() { return emptySummary(); } },
+            });
+            relayInstance = relay;
+            return relay;
+        },
+        streamAudio: (callbacks, options) => openSpeechmatics('test-key', callbacks, MockSocket, options),
+    });
+
+    const created = await request(
+        'POST',
+        '/sessions?mode=microphone',
+        JSON.stringify({ voiceProfile: ['auto-id'] }),
+        'application/json',
+    );
+    assert.equal(created.code, 201);
+    const path = `/sessions/${created.data.id}`;
+    upstream.start();
+    const chunk = Buffer.alloc(BYTES_PER_SECOND);
+    await request('PUT', `${path}/audio/0`, chunk);
+
+    const word = (speaker, content, start_time, end_time) => ({
+        type: 'word', start_time, end_time, alternatives: [{ speaker, content }],
+    });
+    const eos = () => ({ type: 'punctuation', is_eos: true, alternatives: [{ content: '。' }] });
+
+    // 自動認識で Self と S2 が検出される
+    upstream.emit({
+        message: 'AddTranscript',
+        metadata: { end_time: 1.0 },
+        results: [
+            word('Self', 'はじめまして', 0, 0.4), eos(),
+            word('S2', 'よろしくおねがいします', 0.5, 1.0), eos(),
+        ],
+    });
+    await waitUntil(() => relayLines.length >= 1);
+
+    const initial = (await request('GET', path)).data;
+    assert.deepEqual(initial.segments.map(s => s.speaker), [0, 1]);
+    assert.equal(initial.speakers.find(s => s.speaker === 0)?.key, 'Self');
+    assert.equal(initial.speakers.find(s => s.speaker === 1)?.key, 'S2');
+
+    // speaker_id 警告で一旦本人未特定になった後でも、手動選択で復帰し、S2 を自分として再計算する
+    upstream.emit({ message: 'Warning', type: 'speaker_id', reason: 'no match' });
+    assert.equal(relayInstance.config.selfIdentified, false);
+
+    // 不正なラベルは 400
+    assert.equal((await request('PUT', `${path}/self-speaker`, JSON.stringify({ speakerKey: 'UU' }), 'application/json')).code, 400);
+    assert.equal((await request('PUT', `${path}/self-speaker`, JSON.stringify({ speakerKey: 'S9' }), 'application/json')).code, 400);
+
+    const switched = await request('PUT', `${path}/self-speaker`, JSON.stringify({ speakerKey: 'S2' }), 'application/json');
+    assert.equal(switched.code, 200);
+    assert.equal(relayInstance.config.selfIdentified, true);
+    assert.deepEqual(switched.data.segments.map(s => s.speaker), [1, 0]);
+    assert.equal(switched.data.speakers.find(s => s.speaker === 0)?.key, 'S2');
+    assert.equal(switched.data.speakers.find(s => s.speaker === 1)?.key, 'Self');
+    assert.ok(relayInstance.history.some(line => line.startsWith('本人: よろしくおねがいします')));
+    assert.ok(relayInstance.selfLines.some(line => line.includes('よろしくおねがいします')));
+
+    // 以降の partial / final も S2 が本人として扱われる
+    upstream.emit({
+        message: 'AddPartialTranscript',
+        metadata: { transcript: 'そうですね' },
+        results: [word('S2', 'そうですね', 1.1, 1.4)],
+    });
+    const partialState = (await request('GET', path)).data;
+    assert.equal(partialState.partialIsSelf, true);
+    assert.equal(partialState.partialSpeaker, 0);
+
+    upstream.emit({
+        message: 'AddTranscript',
+        metadata: { end_time: 1.5 },
+        results: [word('S2', 'そうですね', 1.1, 1.4), eos()],
+    });
+    await waitUntil(() => relayLines.some(text => text.includes('本人: そうですね')));
+
+    // 録音終了後は 409
+    await request('POST', `${path}/finish`);
+    assert.equal((await request('PUT', `${path}/self-speaker`, JSON.stringify({ speakerKey: 'Self' }), 'application/json')).code, 409);
 });

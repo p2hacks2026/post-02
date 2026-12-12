@@ -6,12 +6,19 @@ const MIN_WARNING_SECONDS = 10;
 const WARNING_SHARE = 0.7;
 const TURN_GAP_SECONDS = 0.8;
 
+export function isSelfSpeaker(label, selfLabel) {
+    if (typeof label !== 'string' || !selfLabel) return false;
+    if (typeof selfLabel === 'string') return label === selfLabel;
+    if (selfLabel instanceof Set) return selfLabel.has(label);
+    return false;
+}
+
 // summarize と同じ規則で、Speechmatics の話者ラベルを表示用の話者番号に対応付ける
 export function speakerNumber(rawSegments, label, selfLabel) {
-    if (selfLabel && label === selfLabel) return 0;
+    if (isSelfSpeaker(label, selfLabel)) return 0;
     const seen = [];
     for (const segment of [...rawSegments].sort((left, right) => left.start - right.start || left.end - right.end)) {
-        if (typeof segment?.speaker !== 'string' || segment.speaker === selfLabel) continue;
+        if (typeof segment?.speaker !== 'string' || isSelfSpeaker(segment.speaker, selfLabel)) continue;
         if (!seen.includes(segment.speaker)) seen.push(segment.speaker);
     }
     const index = seen.indexOf(label);
@@ -34,13 +41,15 @@ export function summarize(rawSegments, duration, selfLabel) {
     }).sort((left, right) => left.start - right.start || left.end - right.end);
 
     for (const segment of ordered) {
-        if (!labels.has(segment.speaker)) {
-            const speaker = segment.speaker === selfLabel ? 0 : nextSpeaker++;
-            labels.set(segment.speaker, speaker);
-            stats.set(speaker, { speaker, seconds: 0, turns: 0, lastEnd: 0 });
+        const self = isSelfSpeaker(segment.speaker, selfLabel);
+        const mapKey = self ? '__self__' : segment.speaker;
+        if (!labels.has(mapKey)) {
+            const speaker = self ? 0 : nextSpeaker++;
+            labels.set(mapKey, speaker);
+            stats.set(speaker, { speaker, key: segment.speaker, seconds: 0, turns: 0, lastEnd: 0 });
         }
 
-        const speaker = labels.get(segment.speaker);
+        const speaker = labels.get(mapKey);
         const stat = stats.get(speaker);
         stat.seconds += Math.max(0, segment.end - Math.max(segment.start, stat.lastEnd));
         stat.lastEnd = Math.max(stat.lastEnd, segment.end);
@@ -55,8 +64,8 @@ export function summarize(rawSegments, duration, selfLabel) {
     }
 
     const totalSpeech = [...stats.values()].reduce((sum, stat) => sum + stat.seconds, 0);
-    const speakers = [...stats.values()].map(({ speaker, seconds, turns }) => ({
-        speaker, seconds, turns, share: seconds / totalSpeech,
+    const speakers = [...stats.values()].map(({ speaker, key, seconds, turns }) => ({
+        speaker, key, seconds, turns, share: seconds / totalSpeech,
     })).sort((left, right) => right.seconds - left.seconds || left.speaker - right.speaker);
     const leader = speakers[0];
     return {
@@ -160,7 +169,8 @@ export function noteQuestion(state, text, atSeconds) {
  * @returns {{ category: string, subcategory: string, message: string }[]}
  */
 export function detectConversationWarnings(rawSegments, nowSeconds, selfLabel, state) {
-    if (!selfLabel || !Number.isFinite(nowSeconds)) return [];
+    const hasSelf = typeof selfLabel === 'string' ? Boolean(selfLabel) : (selfLabel instanceof Set && selfLabel.size > 0);
+    if (!hasSelf || !Number.isFinite(nowSeconds)) return [];
     const ordered = rawSegments
         .filter(segment => segment && typeof segment.speaker === 'string' && Number.isFinite(segment.start) && Number.isFinite(segment.end))
         .sort((left, right) => left.start - right.start || left.end - right.end);
@@ -177,18 +187,18 @@ export function detectConversationWarnings(rawSegments, nowSeconds, selfLabel, s
 
     // 一人語り: 末尾から、本人以外が割り込まない連続した発話（間が TURN_GAP_SECONDS 以内）の長さを測る
     const last = ordered.at(-1);
-    if (last.speaker === selfLabel && nowSeconds - last.end <= TURN_GAP_SECONDS * 2) {
+    if (isSelfSpeaker(last.speaker, selfLabel) && nowSeconds - last.end <= TURN_GAP_SECONDS * 2) {
         let begin = last.start;
         for (let index = ordered.length - 2; index >= 0; index--) {
             const segment = ordered[index];
-            if (segment.speaker !== selfLabel || begin - segment.end > TURN_GAP_SECONDS) break;
+            if (!isSelfSpeaker(segment.speaker, selfLabel) || begin - segment.end > TURN_GAP_SECONDS) break;
             begin = segment.start;
         }
         if (last.end - begin >= MONOLOGUE_SECONDS) fire('一人語り', MONOLOGUE_COOLDOWN_SECONDS);
     }
 
     // 質問なし: 相手も話している会話で、本人の最後の質問（なければ会話の最初）から一定時間たっている
-    if (ordered.some(segment => segment.speaker !== selfLabel)) {
+    if (ordered.some(segment => !isSelfSpeaker(segment.speaker, selfLabel))) {
         const since = state.lastQuestionAt ?? ordered[0].start;
         if (nowSeconds - since >= NO_QUESTION_SECONDS) fire('質問なし', NO_QUESTION_COOLDOWN_SECONDS);
     }
