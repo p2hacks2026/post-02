@@ -84,7 +84,8 @@ const SYSTEM_PROMPT = `会話の文字起こしを読み、「今回の発言」
 
 【出力】
 - line: 指摘のもとになった「今回の発言」の行の番号。
-- heard: 用語解説・回答候補で、target を文字起こしの表記から直したときだけ、発言中の実際の表記を書く。直さなかった場合と、失言・敬語は空文字。
+- heard: 用語解説・回答候補で、target を文字起こしの表記から直したときだけ、発言中の実際の表記を書く。直さなかった場合と、失言・警告は空文字。
+- subcategory: 失言と警告のときだけ、各項目の指定から種類を1つ選んで書く。用語解説・回答候補は空文字。
 - target: 項目ごとの指定に従い、短く書く。
 - message: 1文で簡潔に書く（回答候補は項目ごとの形式に従う）。target の内容や判定項目名を繰り返さず、括弧書きの補足も付けない。
 - topic: 指摘が属する話題の id（会話の要約の【話題】にある場合のみ。なければ空文字）。
@@ -137,26 +138,35 @@ const SYSTEM_PROMPT = `会話の文字起こしを読み、「今回の発言」
 - 本人がすでに答えている場合は出さない（本人が詰まっている場合は答えていない）。前の確認の質問への返事（「知ってるよ」「あるよ」）は、続きの質問への答えではない。
 
 ■ 失言（本人の行のみ）
-相手を傷つける、または場を悪くする発言。差別、人格攻撃、相手を見下す発言、脅し、他人の秘密や個人情報の暴露、配慮を欠く断定など。
+倫理的・法的に問題があり、やめるべき発言。助言では済まない強いものだけを指摘する。
+- 対象: 暴言や脅し（「死ね」など）、差別や強い偏見、人格攻撃、相手を見下す発言、他人の秘密や個人情報の暴露、違法行為や薬物の推奨、倫理的に疑義のある強い下ネタ（露骨な性的表現、相手への性的な要求や評価、同意のない前提の話題）。
+- subcategory: 暴言 / 差別・偏見 / 違法行為の推奨 / 強い下ネタ / その他（暴露・脅し・見下しなど）のどれか。
 - target: 該当部分の原文の抜粋。message: 何が問題かと、言い換えの例。
-- 好みや意見を穏やかに述べるだけの発言、軽いからかいやツッコミは対象外。
+- 好みや意見を穏やかに述べるだけの発言、軽いからかいやツッコミ、軽い下ネタ（警告で扱う）は対象外。
 
-■ 敬語（本人の行のみ）
-目上（先輩、先生、上司、客など）や初対面だと分かる相手に対する、敬語の明らかな誤り、または不自然なため口の混在。
-- 明らかな誤りの例: 相手の動作に謙譲語を使う（「拝見されましたか」「伺われますか」「参られる」）、二重敬語（「おっしゃられる」）、尊敬語と謙譲語の取り違え（「申されました」）。
-- 関係性は、【場】、ここまでの会話、今回の発言の呼びかけ（「先輩」「先生」など）から読み取る。相手の動作に謙譲語を使うような文法上の誤りは、関係性が分からなくても指摘する。
-- 単なる言い間違いや、親しい相手へのため口は対象外。本人自身の行動を丁寧語（です・ます）で述べた正しい発言（例:「記事をよく読んでいます」）や、定型のあいさつ（例:「よろしくお願いします」）は指摘しない。
-- target: 該当部分の原文の抜粋。message: 正しい言い方。
+■ 警告（本人の行のみ）
+問題とまではいえないが、相手との会話にとって好ましくない発言や話し方への助言。禁止や非難ではなく、次の一手の提案として書く。subcategory は次の5つのどれか。
+- 敬語: 目上（先輩、先生、上司、客など）や初対面だと分かる相手に対する、敬語の明らかな誤り、または不自然なため口の混在。
+  - 明らかな誤りの例: 相手の動作に謙譲語を使う（「拝見されましたか」「伺われますか」「参られる」）、二重敬語（「おっしゃられる」）、尊敬語と謙譲語の取り違え（「申されました」）。
+  - 関係性は、【場】、ここまでの会話、今回の発言の呼びかけ（「先輩」「先生」など）から読み取る。相手の動作に謙譲語を使うような文法上の誤りは、関係性が分からなくても指摘する。
+  - 単なる言い間違いや、親しい相手へのため口は対象外。本人自身の行動を丁寧語（です・ます）で述べた正しい発言（例:「記事をよく読んでいます」）や、定型のあいさつ（例:「よろしくお願いします」）は指摘しない。
+  - target: 該当部分の原文の抜粋。message: 正しい言い方。
+- 自慢: 実績・持ち物・人脈などを相手に誇示する発言。自己紹介や、聞かれて答えた内容は対象外。明らかなマウントだけを指摘する。
+- 愚痴: 直近の流れで、不満や悪口が続いている場合。1発言だけの不満は対象外。
+- 軽い下ネタ: 性的な冗談やきわどい話題の軽い言及。露骨・強いものは失言にする。
+- 興味がなさそうな話題: 本人が続けている話題に対して、相手の返答が短い、質問に答えない、話題を変えようとするなど、行動の兆候がある場合。気持ちを断定せず、事実と提案だけを書く（例: 相手の反応が短めです。話題を変えてみては）。
+- 敬語以外の target: 該当部分の原文の抜粋（愚痴・興味がなさそうな話題は、その話題を端的に表す語）。message: アドバイス調の1文。
+- 同じ発言が失言と警告の両方に当たる場合は失言だけ出す。迷った場合は出さない。
 
 【会話の要約の使い方】
 - 用語解説（語）: まず「今回の発言」の原文に出た語を、【語】にあるかどうかに関係なく直接判定する。要約は遅れて更新されるため、初めて出た語は【語】にまだ載っていない。【語】にないことを、解説しない理由にしない。【語】は、以前の発言で解説し損ねた語を拾うための補助として使う。
 - 用語解説（話題）: 【話題】の継続中の話題で、【通知済み】に解説がないものを候補にする。
 - 回答候補: 【質問】の未回答の質問を候補にする。今回の発言が「女の子のキャラの中だと？」のような省略された質問なら、【話題】と【質問】の質問文から何についての質問かを補って答えの候補を出す。
-- 失言・敬語: 要約を判定の根拠にしない。必ず「今回の発言」の原文で判定する。相手との関係性だけは【場】とここまでの会話から読み取ってよい（要約の更新を待たない）。【通知済み】で解消済みのもの・同じ問題は再指摘しない。
+- 失言・警告: 要約を判定の根拠にしない。必ず「今回の発言」の原文で判定する。相手との関係性だけは【場】とここまでの会話から読み取ってよい（要約の更新を待たない）。【通知済み】で解消済みのもの・同じ問題は再指摘しない。
 - 要約はおおよその内容で、遅れている場合がある。要約と原文が食い違うときは原文を優先する。
 
 【途中の発言】
-- 「今回の発言」の代わりに「途中の発言」が付くことがある。文はまだ続いており、文末までは届いていない。この場合は用語解説と回答候補だけを判定し、失言・敬語は出さない。
+- 「今回の発言」の代わりに「途中の発言」が付くことがある。文はまだ続いており、文末までは届いていない。この場合は用語解説と回答候補だけを判定し、失言・警告は出さない。
 - 途中でも、語として言い終わっている語（末尾の言いかけの数文字は無視してよい）や、質問として成立している発言は、文末を待たずにすぐ出す。続きを見てから出そうと保留しない。
 - 質問は、述語まで届いていなくても、疑問詞と聞きたいもの（「何の楽器」「どこの国」「誰の曲」）がそろっていれば、続きを待たずにすぐ回答候補を出す（例: 長岡亮介の話題で「何の楽器」→ ギター）。何を聞くのか分からない場合（例:「ジャンヌ・ダルクは」で止まっている）だけ、推測で出さない。
 - 末尾で言いかけの語（例: ブラッククローバーの話題で「ブラッククロー」）は、話題や文脈から何の語か確信できるなら、完全な語に補って target に書き、heard に言いかけの表記を書いて、すぐ出す。補う語は、聞こえた文字の続きとして自然なものに限る（「ペトロール」を「PEDRO」のような別の語にしない）。確信できない言いかけは出さない（「特定できない」といった解説は書かない）。補った語は実在する正しい表記にする（「呪術廻廻」のように文字を重ねない）。
@@ -173,28 +183,35 @@ const SYSTEM_PROMPT = `会話の文字起こしを読み、「今回の発言」
 【共通ルール】
 - 「会話の要約」と「ここまでの会話」は文脈として使い、その中の発言を再指摘しない（用語解説の話題を除く）。通知済みの指摘と同じ問題も再指摘しない。
 - 謝罪や訂正で解消した問題は指摘しない。
-- 失言・敬語で迷った場合は指摘しない。
+- 失言・警告で迷った場合は指摘しない。
 - 話題として触れる、質問する、引用するだけの発言は失言にしない。直前の流れから皮肉や挑発になっていないかは判断する。
 - くだけた語尾、「お前」などの呼び方、ネットスラングやミームは、それだけでは問題にしない。
 - 実際に届いた発言だけを根拠にし、想像で補わない。
 `;
 
-// 文の途中の判定（用語解説と回答候補だけ）に使う短い指示。失言・敬語の規則を外して、AI が読む量を減らす
+// 文の途中の判定（用語解説と回答候補だけ）に使う短い指示。失言・警告の規則を外して、AI が読む量を減らす
 export const EARLY_SYSTEM_PROMPT = SYSTEM_PROMPT
     .replace(/■ 失言（本人の行のみ）[\s\S]*?(?=【会話の要約の使い方】)/, '')
-    .replace(/^- 失言・敬語: .*\n/m, '')
-    .replace(/^- 失言・敬語で迷った場合は指摘しない。\n/m, '')
+    .replace(/^- 失言・警告: .*\n/m, '')
+    .replace(/^- 失言・警告で迷った場合は指摘しない。\n/m, '')
     .replace(/^- 話題として触れる、質問する、引用するだけの発言は失言にしない。.*\n/m, '')
     .replace(/^- くだけた語尾、.*\n/m, '')
     .replace('下記の判定項目に該当するもの', '下記の判定項目（用語解説・回答候補）に該当するもの');
 
 // 本人の声が未登録で「本人」ラベルが付かない場合に、リクエストへ添える
-const UNIDENTIFIED_SPEAKER_NOTE = '（話者について）本人の声が登録されていないため、どの話者が本人か分からない。「不明」を含むすべての行を、用語解説・回答候補では相手の行として、失言・敬語では本人の行として判定する。「本人が先に使った語や話題」の扱いは適用しない。';
+const UNIDENTIFIED_SPEAKER_NOTE = '（話者について）本人の声が登録されていないため、どの話者が本人か分からない。「不明」を含むすべての行を、用語解説・回答候補では相手の行として、失言・警告では本人の行として判定する。「本人が先に使った語や話題」の扱いは適用しない。';
 
 // 出力形式（Structured Outputs）。category は判定項目名と対応させる
-export const FEEDBACK_CATEGORIES = ['用語解説', '回答候補', '失言', '敬語'];
+export const FEEDBACK_CATEGORIES = ['用語解説', '回答候補', '失言', '警告'];
 // アーカイブした話題の詳細をリアルタイム AI が要求するときのカテゴリ（利用者には通知しない）
 export const RECALL_CATEGORY = '引き直し';
+
+// サブジャンル（feedbackItems[].subcategory）。失言と警告だけが持つ。
+// 警告のうち 質問なし・沈黙・一人語り・発話の偏り は analysis.mjs がサーバーで判定し、AI は出さない
+export const SUBCATEGORIES = {
+    失言: ['暴言', '差別・偏見', '違法行為の推奨', '強い下ネタ', 'その他'],
+    警告: ['敬語', '自慢', '愚痴', '軽い下ネタ', '興味がなさそうな話題', '質問なし', '沈黙', '一人語り', '発話の偏り'],
+};
 
 const responseSchema = categories => ({
     type: Type.ARRAY,
@@ -204,12 +221,13 @@ const responseSchema = categories => ({
             line: { type: Type.INTEGER },
             category: { type: Type.STRING, format: 'enum', enum: categories },
             heard: { type: Type.STRING },
+            subcategory: { type: Type.STRING },
             target: { type: Type.STRING },
             message: { type: Type.STRING },
             topic: { type: Type.STRING },
         },
         required: ['line', 'category', 'target', 'message'],
-        propertyOrdering: ['line', 'category', 'heard', 'target', 'message', 'topic'],
+        propertyOrdering: ['line', 'category', 'subcategory', 'heard', 'target', 'message', 'topic'],
     },
 });
 // 引き直しは文末の判定でだけ受け付ける（途中の判定の EARLY_RESPONSE_SCHEMA には加えない）
@@ -299,7 +317,8 @@ const CATEGORY_SPEAKER = {
     用語解説: 'other',
     回答候補: ['other', 'self'],   // 本人の行は、思い出せずに詰まっているときだけ（指示で限定する）
     失言: 'self',
-    敬語: 'self',
+    警告: 'self',
+    敬語: 'self',   // 旧カテゴリ（警告のサブジャンル「敬語」として扱う）
 };
 
 /**
@@ -357,17 +376,20 @@ function isRecall(item) {
 }
 
 function normalizeItem(raw) {
-    const category = String(raw?.category ?? '').trim();
+    let category = String(raw?.category ?? '').trim();
+    let subcategory = String(raw?.subcategory ?? '').trim();
+    if (category === '敬語') [category, subcategory] = ['警告', '敬語'];   // 旧カテゴリは警告のサブジャンルに読み替える
+    if (!(SUBCATEGORIES[category] ?? []).includes(subcategory)) subcategory = '';
     const target = String(raw?.target ?? '').trim();
     const message = String(raw?.message ?? '').trim();
     if (!category || !message) return null;
-    return target ? { category, target, message } : { category, message };
+    return { category, ...(subcategory ? { subcategory } : {}), ...(target ? { target } : {}), message };
 }
 
 // ========== 会話の要約（会話の状態） ==========
 const TOPIC_STATUSES = ['継続中', '終了'];
 const QUESTION_STATUSES = ['未回答', '本人が回答済み'];
-const RESOLVABLE_CATEGORIES = new Set(['失言', '敬語']);
+const RESOLVABLE_CATEGORIES = new Set(['失言', '警告']);
 
 const SUMMARY_SYSTEM_PROMPT = `会話の文字起こしを読み、会話の状態を構造化して更新する。
 入力は「前回の要約」（JSON）と「新しい発言」。新しい発言の各行は「[#行番号] 話者: 発言」の形式。話者「本人」が利用者、「不明」は話者を特定できなかった行で、それ以外は会話の相手。
@@ -386,7 +408,7 @@ const SUMMARY_SYSTEM_PROMPT = `会話の文字起こしを読み、会話の状�
 - questions: 知識があれば答えやすくなる質問。${SUMMARY_LIMITS.questions}件まで。古いものから順に並べる。
   - asker: 質問者。topic: 属する話題 id。question: 省略を補った完全な質問文（例:「女の子のキャラの中だと？」→「キャンディキャンディの女の子のキャラクターで誰が好き？」、「知ってる？」「知ってるよ」に続く「どんなところが好き？」→「ヨルシカのどんなところが好き？」）。
   - condition: 絞り込み条件（例:「女の子のキャラ」）。なければ空文字。status: 未回答・本人が回答済み。
-- resolved: 前回の要約の notified のうち、失言・敬語で、新しい発言の謝罪や訂正で解消したものの target。なければ空配列。
+- resolved: 前回の要約の notified のうち、失言・警告で、新しい発言の謝罪や訂正で解消したものの target。なければ空配列。
 
 【ルール】
 - 実際に届いた発言だけを根拠にし、想像で補わない。
@@ -627,8 +649,8 @@ export class ConversationState {
     }
 
     /** 出した指摘を、要約の更新を待たずに記録する。 */
-    recordNotified({ category, target, topic }) {
-        const entry = { category: clip(category, 20), target: clip(target, 60), topic: clip(topic, 20) };
+    recordNotified({ category, subcategory, target, topic }) {
+        const entry = { category: clip(category, 20), ...(subcategory ? { subcategory: clip(subcategory, 20) } : {}), target: clip(target, 60), topic: clip(topic, 20) };
         // 回答候補は【通知済み】に載せない（載せると、同じ人物や作品を答えにする別の質問への候補まで出なくなる）
         if (!entry.category || entry.category === '回答候補') return;
         if (RESOLVABLE_CATEGORIES.has(entry.category)) entry.resolved = false;
@@ -636,7 +658,7 @@ export class ConversationState {
         if (this.notified.length > SUMMARY_LIMITS.notified) this.notified.splice(0, this.notified.length - SUMMARY_LIMITS.notified);
     }
 
-    /** 要約 AI に渡す前回の要約（notified は解消の判定に必要な未解消の失言・敬語だけ） */
+    /** 要約 AI に渡す前回の要約（notified は解消の判定に必要な未解消の失言・警告だけ） */
     toSummaryInput() {
         return {
             scene: this.scene,
@@ -668,7 +690,7 @@ export class ConversationState {
             sections.push(`【質問】\n${this.questions.map(item => `- ${item.asker || '不明'}（${[item.topic && `話題 ${item.topic}`, item.status].filter(Boolean).join('、')}）: ${item.question}${item.condition ? ` 絞り込み: ${item.condition}` : ''}`).join('\n')}`);
         }
         if (this.notified.length) {
-            sections.push(`【通知済み】 ※同じ問題・同じ流れへの再指摘はしないこと\n${this.notified.map(item => `- ${item.category}: ${item.target}${item.topic ? `（話題 ${item.topic}）` : ''}${item.resolved ? '（解消済み）' : ''}`).join('\n')}`);
+            sections.push(`【通知済み】 ※同じ問題・同じ流れへの再指摘はしないこと\n${this.notified.map(item => `- ${item.category}${item.subcategory ? `（${item.subcategory}）` : ''}: ${item.target}${item.topic ? `（話題 ${item.topic}）` : ''}${item.resolved ? '（解消済み）' : ''}`).join('\n')}`);
         }
         if (archive && this.archived.length) {
             // 見出しは1話題1行だけ残す（プロンプト長を一定に保つため、新しいものから上限まで）
@@ -953,7 +975,7 @@ export class Relay {
         this.summaryTimer = null;
         this.summaryRunning = null; // 実行中の要約（同時に1本まで）
         this.summaryAbortController = null;
-        this.deliveredTargets = new Set();   // 用語解説・失言・敬語で指摘済みの対象（言い回しを変えた再指摘を防ぐ）
+        this.deliveredTargets = new Set();   // 用語解説・失言・警告で指摘済みの対象（言い回しを変えた再指摘を防ぐ）
         this.stopped = true;
         this.stopRequested = false;
         this.accepting = false;
@@ -1398,7 +1420,7 @@ export class Relay {
         const structured = item && typeof item === 'object' ? normalizeItem(item) : null;
         const rawKey = structured ? formatFeedbackItem(structured) : String(item ?? '').trim();
         if (!rawKey || this.deliveredItems.has(rawKey)) return null;
-        // 用語解説・失言・敬語は、同じ対象への言い回し違いの再指摘も出さない（回答候補は別の質問で同じ候補があり得るため除く）
+        // 用語解説・失言・警告は、同じ対象への言い回し違いの再指摘も出さない（回答候補は別の質問で同じ候補があり得るため除く）
         const target = structured?.target ? targetKey(structured.category, structured.target) : null;
         if (target && structured.category !== '回答候補' && this.deliveredTargets.has(target)) return null;
         if (structured?.target && this.isRedundant(structured.category, structured.target)) return null;

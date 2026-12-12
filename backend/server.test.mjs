@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import test from 'node:test';
 import { setTimeout as pause } from 'node:timers/promises';
-import { BYTES_PER_SECOND, summarize, wav } from './analysis.mjs';
+import { BYTES_PER_SECOND, createWarningState, detectConversationWarnings, noteQuestion, summarize, wav } from './analysis.mjs';
 import { ARCHIVE_AFTER_LINES, ConversationState, EARLY_SYSTEM_PROMPT, JsonArrayStreamParser, RECENT_LINES, Relay, SUMMARY_LIMITS, buildRealtimePrompt, speakerRole } from './relay.mjs';
 import { createBackend, getBackendMode } from './server.mjs';
 import { openSpeechmatics } from './speechmatics.mjs';
@@ -167,9 +167,9 @@ test('delivers feedback only for the speakers each category targets', async t =>
     };
     const identified = await run(true);
     assert.equal(identified.prompt, '[1] S1: RAG も知らないの？頭悪いね\n[2] 本人: 田中さんが参られたんですね\n[3] 不明: うるさい');
-    assert.deepEqual(identified.categories, ['用語解説:RAG', '敬語:参られた']);
+    assert.deepEqual(identified.categories, ['用語解説:RAG', '警告:参られた']);   // 旧カテゴリの敬語は警告に読み替える
     // 回答候補は、答えを求める言い方を含む行だけ（「田中さんが参られたんですね」には出さない）
-    assert.deepEqual((await run(false)).categories, ['用語解説:RAG', '失言:頭悪いね', '敬語:参られた', '失言:うるさい']);
+    assert.deepEqual((await run(false)).categories, ['用語解説:RAG', '失言:頭悪いね', '警告:参られた', '失言:うるさい']);
 });
 
 test('keeps line from the Gemini stream so speaker filtering works end to end', async t => {
@@ -440,14 +440,14 @@ test('does not call the summary while nobody speaks and keeps the session going 
 test('caps every section of the conversation state and renders it for the prompt', () => {
     const state = new ConversationState();
     for (let i = 1; i <= 25; i++) state.recordNotified({ category: '用語解説', target: `語${i}` });
-    state.recordNotified({ category: '敬語', target: '参られた' });
+    state.recordNotified({ category: '警告', subcategory: '敬語', target: '参られた' });
     state.applySummary({ ...emptySummary(), scene: { relations: [{ speaker: 'S1', relation: '先輩' }], tone: '改まっている' }, resolved: ['参られた'] });
     assert.equal(state.notified.length, SUMMARY_LIMITS.notified);
     assert.equal(state.notified.at(-1).resolved, true);
     assert.deepEqual(state.toSummaryInput().notified, []);
     const text = state.toPromptText();
     assert.match(text, /【場】\n関係性: S1=先輩\nトーン: 改まっている/);
-    assert.match(text, /- 敬語: 参られた（解消済み）/);
+    assert.match(text, /- 警告（敬語）: 参られた（解消済み）/);
     assert.doesNotMatch(text, /語1（/);
     assert.throws(() => state.applySummary(null), /要約の形式が不正です/);
 });
@@ -1297,12 +1297,56 @@ test('gives a partial judgment the confirmed lines that are still being judged o
     await relay.stop();
 });
 
-test('uses a shorter instruction without the 失言 and 敬語 rules for partial judgments', () => {
-    assert.doesNotMatch(EARLY_SYSTEM_PROMPT, /■ 失言|■ 敬語|- 失言・敬語: /);
+test('uses a shorter instruction without the 失言 and 警告 rules for partial judgments', () => {
+    assert.doesNotMatch(EARLY_SYSTEM_PROMPT, /■ 失言|■ 警告|- 失言・警告: /);
     assert.match(EARLY_SYSTEM_PROMPT, /■ 用語解説/);
     assert.match(EARLY_SYSTEM_PROMPT, /■ 回答候補/);
     assert.match(EARLY_SYSTEM_PROMPT, /【途中の発言】/);
     assert.match(EARLY_SYSTEM_PROMPT, /【共通ルール】/);
+});
+
+test('emits 警告 with a valid subcategory and reads the legacy 敬語 category as a 警告 subcategory', async () => {
+    const delivered = [];
+    const relay = new Relay({ apiKey: 'x', selfIdentified: true, onAnswer: (_text, structured) => delivered.push(structured) });
+    relay.deliver({ line: 1, category: '警告', subcategory: '自慢', target: '年収', message: '相手の話にも触れてみては。' }, [{ role: 'self' }]);
+    relay.deliver({ line: 1, category: '警告', subcategory: 'でたらめ', target: '話題A', message: '話題を変えてみては。' }, [{ role: 'self' }]);
+    relay.deliver({ line: 1, category: '敬語', target: '参られた', message: '「いらっしゃった」が適切。' }, [{ role: 'self' }]);
+    relay.deliver({ line: 1, category: '失言', subcategory: '暴言', target: '死ね', message: '言い換えましょう。' }, [{ role: 'self' }]);
+    relay.deliver({ line: 1, category: '警告', subcategory: '自慢', target: '年収', message: '別の言い方。' }, [{ role: 'other' }]);
+    await pause(10);
+    assert.deepEqual(delivered, [
+        { category: '警告', subcategory: '自慢', target: '年収', message: '相手の話にも触れてみては。' },
+        { category: '警告', target: '話題A', message: '話題を変えてみては。' },
+        { category: '警告', subcategory: '敬語', target: '参られた', message: '「いらっしゃった」が適切。' },
+        { category: '失言', subcategory: '暴言', target: '死ね', message: '言い換えましょう。' },
+    ]);
+});
+
+test('detects 一人語り, 質問なし and 沈黙 from the speech statistics and does not repeat them', () => {
+    const state = createWarningState();
+    const words = (speaker, from, to) => Array.from({ length: Math.round(to - from) }, (_, i) => ({ speaker, start: from + i, end: from + i + 0.9, text: 'あ' }));
+    // 相手が先に少し話し、そのあと本人が70秒話し続ける
+    const talk = [...words('S1', 0, 5), ...words('SELF', 5, 75)];
+    assert.deepEqual(detectConversationWarnings(talk, 75, undefined, createWarningState()), []);
+    const first = detectConversationWarnings(talk, 75, 'SELF', state);
+    assert.deepEqual(first.map(item => item.subcategory), ['一人語り']);
+    assert.equal(first[0].category, '警告');
+    assert.deepEqual(detectConversationWarnings(talk, 76, 'SELF', state), []);   // 冷却中
+
+    // 質問なし: 3分以上質問がない。質問したあとは出ない
+    const long = [...words('S1', 0, 4), ...words('SELF', 4, 8), ...words('S1', 8, 200)];
+    assert.deepEqual(detectConversationWarnings(long, 200, 'SELF', createWarningState()).map(item => item.subcategory), ['質問なし']);
+    const asked = createWarningState();
+    noteQuestion(asked, '昨日は何をしたの？', 150);
+    assert.deepEqual(detectConversationWarnings(long, 200, 'SELF', asked), []);
+
+    // 沈黙: 最後の発話から10秒。同じ無音では1回だけ
+    const quiet = createWarningState();
+    const spoken = [...words('S1', 0, 12), ...words('SELF', 12, 24)];
+    assert.deepEqual(detectConversationWarnings(spoken, 30, 'SELF', quiet), []);
+    assert.deepEqual(detectConversationWarnings(spoken, 35, 'SELF', quiet).map(item => item.subcategory), ['沈黙']);
+    assert.deepEqual(detectConversationWarnings(spoken, 50, 'SELF', quiet), []);
+    assert.deepEqual(detectConversationWarnings(spoken.slice(0, 5), 5.5, 'SELF', createWarningState()), []);
 });
 
 test('shows answer candidates on the user own line only while the user is stuck recalling something', async t => {
