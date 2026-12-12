@@ -20,6 +20,12 @@ muuun（読み方：みゅーん）
 
 #### プロダクトの起動方法
 
+1. Android 8.0 以降のスマートフォンで [muuun.apk](https://github.com/p2hacks2026/post-02/releases/latest/download/muuun.apk) をダウンロードする（[リリース一覧](https://github.com/p2hacks2026/post-02/releases)）
+2. ダウンロードした APK を開き、「提供元不明のアプリ」のインストールを許可してインストールする
+3. 初回起動時にマイクの使用を許可する
+
+スマートウォッチ連携を試す場合は、同じリリースの `muuun-wear.apk` を Wear OS の時計に adb でインストールする。
+
 
 #### 使い方
 
