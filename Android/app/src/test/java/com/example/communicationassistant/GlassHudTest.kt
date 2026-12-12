@@ -46,7 +46,7 @@ class GlassHudTest {
         assertEquals(
             listOf(
                 FeedbackItem(FeedbackCategory.Glossary, "量子とは最小の単位"),
-                FeedbackItem(FeedbackCategory.Balance, "自分が70%を占めています。"),
+                FeedbackItem(FeedbackCategory.Warning, "自分が70%を占めています。", subcategory = SUBCATEGORY_BALANCE),
             ),
             content.cards.map { it.item },
         )
