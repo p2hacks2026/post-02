@@ -41,6 +41,9 @@ const RECALL_PATTERN = /なんだろう|なんだっけ|何だっけ|出てこ�
 const EARLY_MIN_GROWTH = 3;          // 前回の判定から、これだけ文字が増えたら再判定する
 const EARLY_INTERVAL_MS = 300;       // 先行判定の最小間隔（Speechmatics の途中結果と同じくらい）
 const EARLY_MAX_INFLIGHT = 3;        // 同じ文で同時に走らせる先行判定の上限（前の判定の完了を待たずに、新しく聞こえた語を判定する）
+const EARLY_SELF_MIN_CHARS = 6;      // 本人の途中判定を始める最小文字数
+const EARLY_SELF_MIN_GROWTH = 4;     // 本人の途中判定を再実行する最小増分
+const EARLY_SELF_INTERVAL_MS = 400;  // 本人の途中判定の最小間隔
 const CANDIDATE_REPEAT_MS = 60_000;  // 同じ回答候補を、この時間内は再表示しない
 const MAX_CANDIDATES_PER_RUN = 3;    // 1つの質問に出す回答候補の上限（先行判定と確定後の判定の合計）
 const MAX_FINAL_INFLIGHT = 4;        // 確定した発言の判定を同時に走らせる上限（キュー待ち解消）
@@ -170,7 +173,8 @@ const SYSTEM_PROMPT = `会話の文字起こしを読み、「今回の発言」
 - 要約はおおよその内容で、遅れている場合がある。要約と原文が食い違うときは原文を優先する。
 
 【途中の発言】
-- 「今回の発言」の代わりに「途中の発言」が付くことがある。文はまだ続いており、文末までは届いていない。この場合は用語解説と回答候補だけを判定し、失言・警告は出さない。
+- 「今回の発言」の代わりに「途中の発言」が付くことがある。文はまだ続いており、文末までは届いていない。相手の発言は用語解説と回答候補だけを判定し、本人の発言は「警告（デリカシー不足）」と「回答候補（思い出せずに詰まっているとき）」だけを判定する（失言と、デリカシー不足以外の警告は出さない）。
+- 本人のデリカシー不足は、外見・体型・年齢・元恋人への言及や否定評価など、すでに配慮に欠ける内容・失礼な踏み込みが途中で明確に成立している場合だけ、文末を待たずに警告（subcategory: デリカシー不足）を出す。「今日なんか」「その服」「てか元カレ」など、肯定か否定か・何を言うかがまだ確定していない言いかけの段階では出さず、文末の確定判定に任せる。
 - 途中でも、語として言い終わっている語（末尾の言いかけの数文字は無視してよい）や、質問として成立している発言は、文末を待たずにすぐ出す。続きを見てから出そうと保留しない。
 - 質問は、述語まで届いていなくても、疑問詞と聞きたいもの（「何の楽器」「どこの国」「誰の曲」）がそろっていれば、続きを待たずにすぐ回答候補を出す（例: 長岡亮介の話題で「何の楽器」→ ギター）。何を聞くのか分からない場合（例:「ジャンヌ・ダルクは」で止まっている）だけ、推測で出さない。
 - 末尾で言いかけの語（例: ブラッククローバーの話題で「ブラッククロー」）は、話題や文脈から何の語か確信できるなら、完全な語に補って target に書き、heard に言いかけの表記を書いて、すぐ出す。補う語は、聞こえた文字の続きとして自然なものに限る（「ペトロール」を「PEDRO」のような別の語にしない）。確信できない言いかけは出さない（「特定できない」といった解説は書かない）。補った語は実在する正しい表記にする（「呪術廻廻」のように文字を重ねない）。
@@ -197,6 +201,8 @@ const SYSTEM_PROMPT = `会話の文字起こしを読み、「今回の発言」
 export const EARLY_SYSTEM_PROMPT = SYSTEM_PROMPT
     .replace(/■ 失言（本人の行のみ）[\s\S]*?(?=【会話の要約の使い方】)/, '')
     .replace(/^- 失言・警告: .*\n/m, '')
+    .replace(/^- 「今回の発言」の代わりに.*\n/m, '- 「今回の発言」の代わりに「途中の発言」が付くことがある。文はまだ続いており、文末までは届いていない。この場合は用語解説と回答候補だけを判定し、失言・警告は出さない。\n')
+    .replace(/^- 本人のデリカシー不足は.*\n/m, '')
     .replace(/^- 失言で迷った場合は、.*\n/m, '')
     .replace(/^- 話題として触れる、引用するだけの発言は失言にしない。.*\n/m, '')
     .replace(/^- くだけた語尾、.*\n/m, '')
@@ -995,9 +1001,11 @@ export class Relay {
         this.wake = null;
         this.worker = null;
         this.deliveredItems = new Set();   // 送信済みの検出（重複送信を防ぐ）
-        this.early = { sentLength: 0, sentAt: 0, run: null };   // 文の途中での先行判定の状態
-        this.earlyRuns = new Set();   // 実行中の先行判定（文が確定しても止めず、遅れて届く用語解説も出す）
+        this.earlyBySpeaker = new Map(); // 話者ラベル → { sentLength, sentAt, run }
+        this.earlyRuns = new Set();   // 実行中の先行判定（文が確定しても止めず、遅れて届く用語解説・デリカシー不足も出す）
         this.earlyItems = [];      // 先行判定で出した指摘（文末の判定に「すでに出した指摘」として添える）
+        this.utteranceWarnings = new Set(); // 同じ発言で重複警告を出さないための記録（utterance:category:subcategory）
+        this.cardWarnKeys = new Map();      // 保留中カードの id → warnKey（取り消し時に解放するため）
         this.cardCount = 0;
         this.cards = new Map();          // id → 出したカード（保留中を含む）
         this.pendingCards = new Map();   // targetKey → 保留中カードの id（同じ語の保留中カードを2枚出さない）
@@ -1038,7 +1046,7 @@ export class Relay {
         this.accepting = false;
         this.stopRequested = true;
         this.retryAbortController.abort();
-        this.early.run?.controller.abort();
+        this.earlyBySpeaker.forEach(early => early.run?.controller.abort());
         this.earlyRuns.forEach(run => run.controller.abort());
         this.stopSummary();
         this.wake?.();
@@ -1138,12 +1146,11 @@ export class Relay {
     onLine(speaker, text, rawSpeaker = speaker) {
         const trimmed = String(text ?? '').trim();
         if (!trimmed || !this.accepting) return;
-        // 文が確定した。実行中の先行判定は止めず、遅れて届く用語解説だけ出す（回答候補は確定後の判定に任せる）
-        this.earlyRuns.forEach(run => { run.superseded = true; });
-        this.early.run = null;
-        this.early.sentLength = 0;
         const raw = String(rawSpeaker ?? '');
         const label = speakerLabel(String(speaker ?? ''));
+        // 文が確定した。同じ話者の実行中の先行判定は止めず、遅れて届く用語解説・デリカシー不足だけ出す（回答候補は確定後の判定に任せる）
+        this.earlyRuns.forEach(run => { if (run.speaker === label) run.superseded = true; });
+        this.earlyBySpeaker.delete(label);
         const role = speakerRole(String(speaker ?? ''), this.config.selfIdentified);
         if (role === 'self') {
             this.selfLines.push(normalizeTerm(trimmed));
@@ -1216,7 +1223,7 @@ export class Relay {
 
     /**
      * 文の途中（暫定の文字起こし）を受け取るたびに呼ぶ。text は話し始めからの文全体。
-     * 一定量増えたときだけ、用語解説と回答候補を先に判定する。要約や履歴には入れない。
+     * 一定量増えたときだけ、相手は用語解説・回答候補、本人はデリカシー不足（詰まっているときは回答候補）を先に判定する。要約や履歴には入れない。
      */
     onPartial(speaker, text) {
         const trimmed = String(text ?? '').trim();
@@ -1224,31 +1231,49 @@ export class Relay {
         if (!this.accepting || this.retryBlocked || !raw || trimmed.length < EARLY_MIN_CHARS) return;
         const role = speakerRole(raw, this.config.selfIdentified);
         if (role === 'self') this.selfPartial = normalizeTerm(trimmed);
-        this.releaseHeld(speakerLabel(raw), trimmed, false);
+        const label = speakerLabel(raw);
+        this.releaseHeld(label, trimmed, false);
         this.noteHeard(role, trimmed);
-        // 用語解説・回答候補は相手の行が対象。本人の行は、思い出せずに詰まっているときだけ回答候補を判定する
-        if (role !== 'other' && role !== 'any' && !(role === 'self' && RECALL_PATTERN.test(trimmed))) return;
-        const early = this.early;
-        const inflight = [...this.earlyRuns].filter(run => !run.superseded).length;
+        if (role !== 'other' && role !== 'any' && role !== 'self') return;
+        const utterance = `${label}#${this.utteranceCounts.get(label) ?? 0}`;
+        const isRecall = role === 'self' && RECALL_PATTERN.test(trimmed);
+        const selfDelicacyOnly = role === 'self' && !isRecall;
+        if (selfDelicacyOnly && this.utteranceWarnings.has(`${utterance}:警告:デリカシー不足`)) return;
+        const minChars = selfDelicacyOnly ? EARLY_SELF_MIN_CHARS : EARLY_MIN_CHARS;
+        const minGrowth = selfDelicacyOnly ? EARLY_SELF_MIN_GROWTH : EARLY_MIN_GROWTH;
+        const intervalMs = selfDelicacyOnly ? EARLY_SELF_INTERVAL_MS : EARLY_INTERVAL_MS;
+        if (trimmed.length < minChars) return;
+
+        let early = this.earlyBySpeaker.get(label);
+        if (!early) {
+            early = { sentLength: 0, sentAt: 0, run: null };
+            this.earlyBySpeaker.set(label, early);
+        }
+        const inflight = [...this.earlyRuns].filter(run => !run.superseded && run.speaker === label).length;
         if (inflight >= EARLY_MAX_INFLIGHT) return;
         if (trimmed.length < early.sentLength) early.sentLength = trimmed.length;   // 認識が修正されて短くなった
         const now = Date.now();
-        if (trimmed.length - early.sentLength < EARLY_MIN_GROWTH || now - early.sentAt < EARLY_INTERVAL_MS) return;
+        if (trimmed.length - early.sentLength < minGrowth || now - early.sentAt < intervalMs) return;
 
         const controller = new AbortController();
-        const run = { controller, superseded: false };
+        const run = { controller, superseded: false, speaker: label };
         early.run = run;
         this.earlyRuns.add(run);
         early.sentLength = trimmed.length;
         early.sentAt = now;
-        const label = speakerLabel(raw);
-        const lines = [{ speaker: label, text: trimmed, role, utterance: `${label}#${this.utteranceCounts.get(label) ?? 0}` }];
-        // 文が確定した後（superseded）は、回答候補は確定後の判定に任せる
-        const accept = category => !controller.signal.aborted && EARLY_CATEGORIES.has(category) && (!run.superseded || category === '用語解説');
+        const lines = [{ speaker: label, text: trimmed, role, utterance }];
+        // 文が確定した後（superseded）は、回答候補は確定後の判定に任せる。警告はデリカシー不足のみ通す
+        const accept = (category, subcategory = '') => {
+            if (controller.signal.aborted) return false;
+            if (category === '用語解説') return true;
+            if (category === '回答候補') return !run.superseded;
+            if (category === '警告' && subcategory === 'デリカシー不足') return true;
+            return false;
+        };
         const cards = this.cardTracker(lines, accept, { tail: trimmed, speaker: label, active: () => !controller.signal.aborted && this.earlyRuns.has(run) });
         Promise.resolve()
             .then(() => this.live.ask(`[1] ${label}: ${trimmed}`, this.earlyContext(), this.state.toPromptText(), item => {
-                if (!item || typeof item !== 'object' || !accept(item.category)) {
+                if (!item || typeof item !== 'object' || !accept(item.category, item.subcategory)) {
                     cards.drop(item);
                     return;
                 }
@@ -1290,7 +1315,7 @@ export class Relay {
                 if (category === '敬語') [category, subcategory] = ['警告', '敬語'];
                 if (!(SUBCATEGORIES[category] ?? []).includes(subcategory)) subcategory = '';
                 const target = String(head?.target ?? '').trim();
-                if (!target || !FEEDBACK_CATEGORIES.includes(category) || !accept(category) || !matchesSpeaker({ ...head, category }, lines)) return;
+                if (!target || !FEEDBACK_CATEGORIES.includes(category) || !accept(category, subcategory) || !matchesSpeaker({ ...head, category }, lines)) return;
                 // 途中結果の末尾にある語は、言いかけ（「ブラッククロー」）かもしれないので、次の文字起こしを見てから出す
                 // AI が言いかけを完全な語に補った（heard が末尾の言いかけ、target がその続き）ときは待たずに出す
                 if (!released && category === '用語解説' && endsWithWord(tail, target)) {
@@ -1307,6 +1332,8 @@ export class Relay {
                     return;
                 }
                 const utterance = lines[Number(head.line) - 1]?.utterance ?? '';
+                const warnKey = utterance && (category === '警告' || category === '失言') ? `${utterance}:${category}:${subcategory}` : '';
+                if (warnKey && this.utteranceWarnings.has(warnKey)) return;
                 // 選択肢を挙げる質問（「AとBのどっち？」）は、文末まで聞いてから正解の1件だけを出す
                 const choice = category === '回答候補' && isChoiceQuestion(lines[Number(head.line) - 1]?.text);
                 if (choice && tail) {
@@ -1343,6 +1370,11 @@ export class Relay {
                 }
                 created.add(id);
                 this.pendingCards.set(key, id);
+                if (warnKey) {
+                    this.utteranceWarnings.add(warnKey);
+                    if (this.utteranceWarnings.size > 200) this.utteranceWarnings.delete(this.utteranceWarnings.values().next().value);
+                    this.cardWarnKeys.set(id, warnKey);
+                }
                 this.emitCard({ id, category, ...(subcategory ? { subcategory } : {}), target, message: '', pending: true, heard: String(head.heard ?? '').trim() }, head.timing && { ...head.timing, lineText: lines[Number(head.line) - 1]?.text });
             },
             onItem: item => {
@@ -1465,6 +1497,11 @@ export class Relay {
         if (card.target && this.pendingCards.get(targetKey(card.category, card.target)) === id) {
             this.pendingCards.delete(targetKey(card.category, card.target));
         }
+        const warnKey = this.cardWarnKeys.get(id);
+        if (warnKey) {
+            this.cardWarnKeys.delete(id);
+            this.utteranceWarnings.delete(warnKey);
+        }
         for (const [utterance, entry] of this.candidateCards) {
             if (entry.id === id && entry.items.length === 0) this.candidateCards.delete(utterance);
         }
@@ -1481,10 +1518,10 @@ export class Relay {
             .catch(error => console.error(`[カード処理エラー] ${errorMessage(error)}`));
     }
 
-    /** 相手の発言（途中結果を含む）が届いた時刻を残す。遅れの測定に使う。 */
+    /** 発言（途中結果を含む）が届いた時刻を残す。遅れの測定に使う。 */
     noteHeard(role, text) {
-        if (!this.config.lagLog || (role !== 'other' && role !== 'any')) return;
-        this.heardLog.push({ at: Date.now(), text });
+        if (!this.config.lagLog || role === 'unknown') return;
+        this.heardLog.push({ at: Date.now(), role, text });
         if (this.heardLog.length > 200) this.heardLog.splice(0, this.heardLog.length - 200);
     }
 
@@ -1493,11 +1530,14 @@ export class Relay {
         if (!this.config.lagLog || !card.target) return;
         const state = card.pending ? '保留' : previous ? '完成' : '完成(先出しなし)';
         const keys = [card.heard, card.target].filter(Boolean);
+        const isSelfFeedback = card.category === '警告' || card.category === '失言';
+        const logs = this.heardLog.filter(entry => entry.role === 'any' || (isSelfFeedback ? entry.role === 'self' : entry.role === 'other'));
         // 回答候補は、答えの語が会話の前の方に出ていることがあるので、質問の行（判定に使った本文）が届いた時刻から測る
         const question = card.category === '回答候補' && timing?.lineText ? normalizeTerm(timing.lineText) : '';
         const first = question
-            ? this.heardLog.find(entry => normalizeTerm(entry.text) === question) ?? this.heardLog.find(entry => question.startsWith(normalizeTerm(entry.text)) && entry.text)
-            : this.heardLog.find(entry => keys.some(key => entry.text.includes(key)));
+            ? logs.find(entry => normalizeTerm(entry.text) === question) ?? logs.find(entry => question.startsWith(normalizeTerm(entry.text)) && entry.text)
+            : logs.find(entry => keys.some(key => entry.text.includes(key)))
+                ?? (isSelfFeedback && timing?.lineText ? logs.find(entry => normalizeTerm(entry.text) === normalizeTerm(timing.lineText)) : undefined);
         const now = Date.now();
         const lag = first ? `${((now - first.at) / 1000).toFixed(2)}s` : '?';
         // 内訳: 語が聞こえてから AI に送るまで ＋ 送ってから target が届くまで（うち最初の応答まで）
@@ -1521,6 +1561,11 @@ export class Relay {
         const target = structured?.target ? targetKey(structured.category, structured.target) : null;
         if (target && structured.category !== '回答候補' && this.deliveredTargets.has(target)) return null;
         if (structured?.target && this.isRedundant(structured.category, structured.target)) return null;
+        const utterance = lines?.[Number(item?.line) - 1]?.utterance ?? '';
+        const warnKey = structured && utterance && (structured.category === '警告' || structured.category === '失言')
+            ? `${utterance}:${structured.category}:${structured.subcategory ?? ''}`
+            : '';
+        if (warnKey && this.utteranceWarnings.has(warnKey) && (!id || this.cardWarnKeys.get(id) !== warnKey)) return null;
         if (structured?.category === '回答候補') {
             if (structured.target) this.shownCandidates.set(normalizeTerm(structured.target), Date.now());
             const now = Date.now();
@@ -1532,6 +1577,11 @@ export class Relay {
         }
         this.deliveredItems.add(rawKey);
         if (target) this.deliveredTargets.add(target);
+        if (warnKey) {
+            this.utteranceWarnings.add(warnKey);
+            if (this.utteranceWarnings.size > 200) this.utteranceWarnings.delete(this.utteranceWarnings.values().next().value);
+        }
+        if (id) this.cardWarnKeys.delete(id);
         // 要約の更新を待たずに通知済みとして記録する（要約の遅れによる重複指摘を防ぐ）
         if (structured) this.state.recordNotified({ ...structured, topic: item.topic });
         let outStructured = structured;
