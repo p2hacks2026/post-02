@@ -153,7 +153,15 @@ internal class SessionViewModel(application: Application) : AndroidViewModel(app
 
     fun updateNotificationSettings(next: NotificationSettings) {
         settings.edit().apply {
-            next.toStored().forEach { (key, on) -> putBoolean(key, on) }
+            next.toStored().forEach { (key, value) ->
+                when (value) {
+                    is Boolean -> putBoolean(key, value)
+                    is Set<*> -> {
+                        val strings = value.filterIsInstanceTo(HashSet<String>())
+                        if (strings.isEmpty()) remove(key) else putStringSet(key, strings)
+                    }
+                }
+            }
             remove(NotificationSettings.KEY_INAPPROPRIATE)
         }.apply()
         mutableState.update { it.copy(notificationSettings = next) }

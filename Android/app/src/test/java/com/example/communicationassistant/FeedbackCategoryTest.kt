@@ -165,4 +165,100 @@ class FeedbackCategoryTest {
         val saved = NotificationSettings(enabled = false, glossary = true, answerHint = false, slip = true, warning = false)
         assertEquals(saved, NotificationSettings.fromStored(saved.toStored() + ("notify_inappropriate" to true)))
     }
+
+    @Test
+    fun filtersBySubcategoryAndRespectsParentCategorySwitch() {
+        val abusive = FeedbackItem(FeedbackCategory.Slip, "攻撃的です。", "死ね", subcategory = "暴言")
+        val discrimination = FeedbackItem(FeedbackCategory.Slip, "差別的です。", "表現", subcategory = "差別・偏見")
+        val unknownSlip = FeedbackItem(FeedbackCategory.Slip, "不適切です。", "発言", subcategory = null)
+        val boast = FeedbackItem(FeedbackCategory.Warning, "自慢に聞こえます。", subcategory = "自慢")
+        val honorific = FeedbackItem(FeedbackCategory.Warning, "敬語が崩れています。", "ですます", subcategory = SUBCATEGORY_HONORIFIC)
+        val balance = FeedbackItem(FeedbackCategory.Warning, "自分が70%を占めています。", subcategory = SUBCATEGORY_BALANCE)
+        val unknownWarning = FeedbackItem(FeedbackCategory.Warning, "注意が必要です。", subcategory = null)
+        val unknownCategory = FeedbackItem(null, "未対応")
+
+        // 失言・警告の特定のサブジャンルだけをオフにする
+        val partialOff = NotificationSettings()
+            .with(FeedbackCategory.Slip, "暴言", false)
+            .with(FeedbackCategory.Warning, "自慢", false)
+            .with(FeedbackCategory.Warning, SUBCATEGORY_BALANCE, false)
+        assertFalse(partialOff.allows(abusive))
+        assertTrue(partialOff.allows(discrimination))
+        assertTrue(partialOff.allows(unknownSlip))
+        assertFalse(partialOff.allows(boast))
+        assertTrue(partialOff.allows(honorific))
+        assertFalse(partialOff.allows(balance))
+        assertTrue(partialOff.allows(unknownWarning))
+        assertTrue(partialOff.allows(unknownCategory))
+
+        // アプリの会話画面 (liveFeedback) にもサブジャンル設定が反映される
+        val state = SessionUiState(
+            feedback = listOf(abusive, discrimination, unknownSlip, boast, honorific, balance, unknownWarning),
+            notificationSettings = partialOff,
+        )
+        assertEquals(listOf(discrimination, unknownSlip, honorific, unknownWarning), state.liveFeedback)
+
+        // 親カテゴリをオフにするとサブジャンル設定に関わらずすべて出なくなり、オンに戻すとサブジャンル設定が維持される
+        val slipCategoryOff = partialOff.with(FeedbackCategory.Slip, false)
+        assertFalse(slipCategoryOff.allows(abusive))
+        assertFalse(slipCategoryOff.allows(discrimination))
+        assertFalse(slipCategoryOff.allows(unknownSlip))
+        assertTrue(slipCategoryOff.allows(honorific))
+
+        val slipCategoryRestored = slipCategoryOff.with(FeedbackCategory.Slip, true)
+        assertFalse(slipCategoryRestored.allows(abusive))
+        assertTrue(slipCategoryRestored.allows(discrimination))
+
+        val warningCategoryOff = partialOff.with(FeedbackCategory.Warning, false)
+        assertFalse(warningCategoryOff.allows(honorific))
+        assertFalse(warningCategoryOff.allows(balance))
+        assertFalse(warningCategoryOff.allows(unknownWarning))
+        assertFalse(warningCategoryOff.allows(unknownCategory))
+
+        // 未知サブジャンル・別カテゴリのサブジャンルに対する with は無視される
+        assertEquals(partialOff, partialOff.with(FeedbackCategory.Warning, "未知", false))
+        assertEquals(partialOff, partialOff.with(FeedbackCategory.Slip, "自慢", false))
+        assertTrue(partialOff.isOn(FeedbackCategory.Warning, "未知"))
+    }
+
+    @Test
+    fun storesAndRestoresDisabledSubcategoriesWithCompatibility() {
+        val settings = NotificationSettings(
+            enabled = true,
+            glossary = true,
+            answerHint = false,
+            slip = true,
+            warning = true,
+            disabledSubcategories = setOf("暴言", "自慢", SUBCATEGORY_BALANCE),
+        )
+        val stored = settings.toStored()
+        assertEquals(settings, NotificationSettings.fromStored(stored))
+
+        // 空に戻したときも KEY_DISABLED_SUBCATEGORIES が含まれ、再読み込みで空集合になる
+        val cleared = settings.with(FeedbackCategory.Slip, "暴言", true)
+            .with(FeedbackCategory.Warning, "自慢", true)
+            .with(FeedbackCategory.Warning, SUBCATEGORY_BALANCE, true)
+        val clearedStored = cleared.toStored()
+        assertTrue(NotificationSettings.KEY_DISABLED_SUBCATEGORIES in clearedStored)
+        assertEquals(emptySet<String>(), clearedStored[NotificationSettings.KEY_DISABLED_SUBCATEGORIES])
+        assertEquals(cleared, NotificationSettings.fromStored(clearedStored))
+
+        // #148 形式（notify_disabled_subcategories なし）および未知・非文字列値の混入に対応
+        val v148Stored = mapOf(
+            "notifications" to true,
+            "notify_glossary" to true,
+            "notify_answer_hint" to true,
+            "notify_slip" to true,
+            "notify_warning" to false,
+        )
+        assertEquals(
+            NotificationSettings(warning = false),
+            NotificationSettings.fromStored(v148Stored),
+        )
+        val noisyStored = stored + (NotificationSettings.KEY_DISABLED_SUBCATEGORIES to setOf("暴言", "未知サブジャンル", 123))
+        assertEquals(
+            settings.copy(disabledSubcategories = setOf("暴言")),
+            NotificationSettings.fromStored(noisyStored),
+        )
+    }
 }

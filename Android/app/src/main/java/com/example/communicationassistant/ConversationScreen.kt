@@ -2,6 +2,7 @@ package com.example.communicationassistant
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -15,8 +16,10 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
@@ -50,6 +53,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
@@ -704,11 +710,11 @@ private fun ServerUrlDialog(serverUrl: String, onSave: (String) -> String?, onDi
 @Composable
 private fun SettingsCard(
     modifier: Modifier = Modifier,
-    height: Dp = 88.dp,
+    height: Dp? = 88.dp,
     onClick: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
-    val cardModifier = modifier.fillMaxWidth().height(height)
+    val cardModifier = modifier.fillMaxWidth().let { if (height != null) it.height(height) else it }
     val border = BorderStroke(1.dp, AppPalette.Coral)
     if (onClick != null) {
         Surface(onClick, cardModifier, shape = PanelShape, color = AppPalette.Cream, contentColor = AppPalette.Navy, border = border) {
@@ -724,8 +730,8 @@ private fun SettingsCard(
 // Figma 通知（274:455）。全体をオフにすると各項目は 40% の不透明度でオフ表示になる。
 @Composable
 private fun NotificationSettingsCard(settings: NotificationSettings, onChange: (NotificationSettings) -> Unit) {
-    SettingsCard(height = 278.dp) {
-        Column(Modifier.fillMaxSize().padding(top = 25.dp)) {
+    SettingsCard(height = null) {
+        Column(Modifier.fillMaxWidth().padding(top = 25.dp, bottom = 20.dp)) {
             SettingRow(
                 label = "通知",
                 checked = settings.enabled,
@@ -744,9 +750,106 @@ private fun NotificationSettingsCard(settings: NotificationSettings, onChange: (
                         labelStart = 65.dp,
                         enabled = settings.enabled,
                     )
+                    if (group.subcategories.isNotEmpty()) {
+                        var expanded by rememberSaveable(group.name) { mutableStateOf(false) }
+                        val categoryActive = settings.enabled && settings.isOn(group)
+                        val enabledCount = group.subcategories.count { settings.isOn(group, it) }
+                        val summary = if (categoryActive) {
+                            "サブジャンル（$enabledCount/${group.subcategories.size}）"
+                        } else {
+                            "サブジャンル（オフ）"
+                        }
+                        SubcategoryToggleRow(
+                            summary = summary,
+                            expanded = expanded,
+                            active = categoryActive,
+                            onToggle = { expanded = !expanded },
+                        )
+                        AnimatedVisibility(
+                            visible = expanded,
+                            enter = expandVertically() + fadeIn(),
+                            exit = shrinkVertically() + fadeOut(),
+                        ) {
+                            Column(
+                                Modifier.padding(top = 2.dp, bottom = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                group.subcategories.forEach { sub ->
+                                    SubcategorySettingRow(
+                                        label = sub,
+                                        checked = categoryActive && settings.isOn(group, sub),
+                                        enabled = categoryActive,
+                                        onCheckedChange = { onChange(settings.with(group, sub, it)) },
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SubcategoryToggleRow(
+    summary: String,
+    expanded: Boolean,
+    active: Boolean,
+    onToggle: () -> Unit,
+) {
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 90f else 0f,
+        animationSpec = tween(durationMillis = 180),
+        label = "subcategoryChevron",
+    )
+    val tint = AppPalette.Navy.copy(alpha = 0.7f)
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 28.dp)
+            .clickable(role = Role.Button, onClick = onToggle)
+            .padding(start = 72.dp, end = 35.dp, top = 2.dp, bottom = 4.dp)
+            .alpha(if (active) 1f else 0.4f),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Canvas(Modifier.size(10.dp).rotate(chevronRotation)) {
+            val path = Path().apply {
+                moveTo(size.width * 0.3f, size.height * 0.15f)
+                lineTo(size.width * 0.75f, size.height * 0.5f)
+                lineTo(size.width * 0.3f, size.height * 0.85f)
+            }
+            drawPath(
+                path = path,
+                color = tint,
+                style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Text(summary, color = tint, fontSize = 13.sp, fontFamily = LabelFont)
+    }
+}
+
+@Composable
+private fun SubcategorySettingRow(
+    label: String,
+    checked: Boolean,
+    enabled: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 36.dp)
+            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange)
+            .padding(start = 72.dp, end = 35.dp, top = 2.dp, bottom = 2.dp)
+            .alpha(if (enabled) 1f else 0.4f),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            label,
+            Modifier.weight(1f).padding(end = 8.dp),
+            fontSize = 14.sp,
+            lineHeight = 18.sp,
+            fontFamily = LabelFont,
+        )
+        SettingsSwitch(checked, width = 56.dp, height = 28.dp, trackHeight = 20.dp)
     }
 }
 
@@ -772,7 +875,12 @@ private fun SettingRow(
 
 // Figma スイッチ（274:411）。On は Coral の溝に Wine のつまみ、Off は灰色の溝に白いつまみ。
 @Composable
-private fun SettingsSwitch(checked: Boolean) {
+private fun SettingsSwitch(
+    checked: Boolean,
+    width: Dp = 80.dp,
+    height: Dp = 40.dp,
+    trackHeight: Dp = 28.dp,
+) {
     val position by animateFloatAsState(
         targetValue = if (checked) 1f else 0f,
         animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
@@ -780,14 +888,15 @@ private fun SettingsSwitch(checked: Boolean) {
     )
     val track by animateColorAsState(if (checked) AppPalette.Coral else SwitchOffTrack, label = "switchTrack")
     val handle by animateColorAsState(if (checked) AppPalette.Wine else Color.White, label = "switchHandleColor")
-    Box(Modifier.size(width = 80.dp, height = 40.dp)) {
+    val travel = width - height
+    Box(Modifier.size(width = width, height = height)) {
         Box(
-            Modifier.align(Alignment.Center).fillMaxWidth().height(28.dp)
-                .background(track, RoundedCornerShape(40.dp)),
+            Modifier.align(Alignment.Center).fillMaxWidth().height(trackHeight)
+                .background(track, RoundedCornerShape(height)),
         )
         Box(
-            Modifier.offset { IntOffset((40.dp.toPx() * position).roundToInt(), 0) }
-                .size(40.dp).shadow(2.dp, CircleShape).background(handle, CircleShape),
+            Modifier.offset { IntOffset((travel.toPx() * position).roundToInt(), 0) }
+                .size(height).shadow(2.dp, CircleShape).background(handle, CircleShape),
         )
     }
 }
